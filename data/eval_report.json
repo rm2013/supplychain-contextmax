@@ -1,0 +1,202 @@
+{
+  "model": "subq-savant-1.4",
+  "latency_ms": 964832,
+  "usage": {
+    "input_tokens": 3502049,
+    "input_tokens_details": {
+      "cache_write_tokens": null,
+      "cached_tokens": 0,
+      "cache_write_tokens_details": null
+    },
+    "output_tokens": 12550,
+    "output_tokens_details": {
+      "reasoning_tokens": 10326
+    },
+    "total_tokens": 3514599
+  },
+  "eval_summary": {
+    "scenarios_passed": 6,
+    "scenarios_total": 6,
+    "details": [
+      {
+        "scenario_id": "SCEN-1-BOM-CASCADE",
+        "category_matched": true,
+        "matched_ids": [
+          "ORD-CUST-9001",
+          "ORD-WO-7001",
+          "LOG-WIRE-001",
+          "RAW-WIRE-99"
+        ],
+        "matched_count": 4,
+        "total_expected_ids": 4,
+        "id_recall": 1.0,
+        "passed": true
+      },
+      {
+        "scenario_id": "SCEN-2-RFQ-SPEC-CONFLICT",
+        "category_matched": true,
+        "matched_ids": [
+          "LOG-RFQ-002",
+          "RAW-SEAL-11",
+          "FG-PUMP-PRO"
+        ],
+        "matched_count": 3,
+        "total_expected_ids": 3,
+        "id_recall": 1.0,
+        "passed": true
+      },
+      {
+        "scenario_id": "SCEN-3-STOCK-IMBALANCE",
+        "category_matched": true,
+        "matched_ids": [
+          "BAL-001",
+          "BAL-002",
+          "RAW-SEAL-09"
+        ],
+        "matched_count": 3,
+        "total_expected_ids": 3,
+        "id_recall": 1.0,
+        "passed": true
+      },
+      {
+        "scenario_id": "SCEN-4-MISSING-INSPECTION",
+        "category_matched": true,
+        "matched_ids": [
+          "LOG-INC-003",
+          "BAL-002"
+        ],
+        "matched_count": 2,
+        "total_expected_ids": 2,
+        "id_recall": 1.0,
+        "passed": true
+      },
+      {
+        "scenario_id": "SCEN-5-TAIL-DELAY",
+        "category_matched": true,
+        "matched_ids": [
+          "LOG-TAIL-999",
+          "ORD-CUST-9099",
+          "PART-GEN-017"
+        ],
+        "matched_count": 3,
+        "total_expected_ids": 3,
+        "id_recall": 1.0,
+        "passed": true
+      },
+      {
+        "scenario_id": "SCEN-6-TEMPORAL-CONFLICT",
+        "category_matched": true,
+        "matched_ids": [
+          "LOG-EXP-000",
+          "LOG-WIRE-001",
+          "RAW-WIRE-99"
+        ],
+        "matched_count": 3,
+        "total_expected_ids": 3,
+        "id_recall": 1.0,
+        "passed": true
+      }
+    ]
+  },
+  "assessment": {
+    "executive_brief": "The 40-unit FG-PUMP-PRO build (ORD-WO-7001, due 2026-12-20) and the priority customer order it feeds (ORD-CUST-9001, due 2026-12-22, penalty after 2026-12-24) are at risk on two build-blocking constraints. RAW-WIRE-99 is the binding one: 600 m are required (40 x 15 m), BAL-003 has 120 m on hand but all of it reserved, and LOG-WIRE-001 (2026-12-09) now puts the 600 m ETA at 2026-12-29 with a possible 2026-12-30 slip, superseding LOG-EXP-000's optimistic 2026-12-18 expedite note. RAW-SEAL-09 needs 80 rings: only 2 are unreserved at WH-NORTH, while WH-SOUTH holds 250 unreserved in LOT-S09-B behind an unverified OCR COA. The discounted EPDM RAW-SEAL-11 quote must be rejected on hydrocarbon-spec grounds. Separately, LOG-TAIL-999 (2026-12-10) reports a PART-GEN-017 batch delay to 2026-12-27 that risks ORD-CUST-9099 due 2026-12-18. No FG-PUMP-PRO finished-goods balance or ship-compliance evidence is present in the packet.",
+    "findings": [
+      {
+        "finding_id": "F-001-WIRE-BOM-CASCADE",
+        "category": "bom_cascade",
+        "severity": "critical",
+        "summary": "Wire shortage cascades from RAW-WIRE-99 through SUB-MOTOR-20 into FG-PUMP-PRO. ORD-WO-7001 covers 40 units due 2026-12-20; ITM-FG-100 takes 1x SUB-MOTOR-20 per unit and ITM-SUB-20 takes 15 m RAW-WIRE-99, so 600 m are required. BAL-003 shows only 120 m on hand, all 120 m reserved, and 0 m inbound; even if all 120 m were allocated to this build, 480 m would still be missing. LOG-WIRE-001 (recorded 2026-12-09) sets the 600 m ETA at 2026-12-29 with a possible 2026-12-30 customs slip and notes that ~14 m of scuffed Spool #19 tail will be trimmed and scrapped; it explicitly supersedes LOG-EXP-000 (recorded 2026-12-05), which had an expedited 2026-12-18 ETA. ORD-CUST-9001 is due 2026-12-22 with a penalty clause after 2026-12-24.",
+        "cited_ids": [
+          "ORD-WO-7001",
+          "ORD-CUST-9001",
+          "ITM-FG-100",
+          "ITM-SUB-20",
+          "ITM-RAW-99",
+          "BAL-003",
+          "LOG-WIRE-001",
+          "LOG-EXP-000"
+        ],
+        "recommended_action": "Escalate the copper mill outage/customs risk behind LOG-WIRE-001 and confirm the force majeure notice FM-2026-1206-CU4. Request a split/partial spool shipment and re-plan the 40-unit build around 2026-12-29/30. Verify total usable meterage on arrival before committing to SUB-MOTOR-20, because the BOM requirement is exactly 600 m with no buffer and the supplier is scrapping a scuffed tail section."
+      },
+      {
+        "finding_id": "F-002-SEAL-STOCK-IMBALANCE",
+        "category": "stock_imbalance",
+        "severity": "high",
+        "summary": "RAW-SEAL-09 coverage for ORD-WO-7001 is unconfirmed: 40 pumps require 80 rings (2 per unit). BAL-001 has 20 on hand and 18 reserved, leaving 2 unreserved. BAL-002 has 260 on hand and 10 reserved, leaving 250 unreserved, but those are LOT-S09-B and LOG-INC-003/LOG-SLACK-004 state the lot is not cleared for FG-PUMP-PRO/ORD-WO-7001 until QA accepts the COA. If LOT-S09-B is not released, available seal stock is 2 versus 80 required.",
+        "cited_ids": [
+          "ORD-WO-7001",
+          "ITM-FG-100",
+          "ITM-RAW-09",
+          "BAL-001",
+          "BAL-002",
+          "LOG-INC-003",
+          "LOG-SLACK-004"
+        ],
+        "recommended_action": "Have QA review and re-scan LOT-S09-B's COA and post the signed PDF so the lot can be released; otherwise expedite a new FKM seal lot. Keep LOT-S09-B quarantined until released and monitor its 2027-01-05 review date."
+      },
+      {
+        "finding_id": "F-003-EPDM-SPEC-CONFLICT",
+        "category": "rfq_spec_conflict",
+        "severity": "high",
+        "summary": "LOG-RFQ-002 quotes 200 units of RAW-SEAL-11 (EPDM) at 30% lower cost with a 2-day lead time for the FG-PUMP-PRO hydrocarbon line. ITM-RAW-11 specifies EPDM is not rated for hydrocarbon fluids and is restricted from hydrocarbon or elevated-temperature assemblies, and LOG-SLACK-004 explicitly notes EPDM is banned for FG-PUMP-PRO. ITM-FG-100 lists RAW-SEAL-11 only as an alternate under RAW-SEAL-09, so the quote cannot be accepted without violating the material restriction.",
+        "cited_ids": [
+          "LOG-RFQ-002",
+          "ITM-RAW-11",
+          "ITM-FG-100",
+          "LOG-SLACK-004",
+          "ITM-RAW-09"
+        ],
+        "recommended_action": "Reject the EPDM quote for this pump line and keep RAW-SEAL-09 FKM as the approved material. If cost relief is needed, request an FKM alternate quote rather than an EPDM substitution."
+      },
+      {
+        "finding_id": "F-004-PARTGEN017-DELAY",
+        "category": "stock_imbalance",
+        "severity": "high",
+        "summary": "LOG-TAIL-999 (recorded 2026-12-10, the latest record in the packet) reports the PART-GEN-017 batch is delayed until 2026-12-27 and risks ORD-CUST-9099, the 180-unit committed delivery due 2026-12-18. PART-GEN-017 on-hand balances do exist (BAL-GEN-0035: 290 at WH-WEST; BAL-GEN-0099: 39 at WH-NORTH; BAL-GEN-0146: 447 at WH-NORTH), so allocation against available lots should be checked before accepting the delay.",
+        "cited_ids": [
+          "LOG-TAIL-999",
+          "ORD-CUST-9099",
+          "ITM-GEN-017",
+          "BAL-GEN-0035",
+          "BAL-GEN-0099",
+          "BAL-GEN-0146"
+        ],
+        "recommended_action": "Re-allocate available PART-GEN-017 lots to ORD-CUST-9099 or expedite the delayed batch. Confirm lot reservations and ship dates with the customer, and revise the committed 2026-12-18 date if it cannot be held."
+      },
+      {
+        "finding_id": "F-005-UNVERIFIED-COA-AND-SHIP-DOCS",
+        "category": "insufficient_data",
+        "severity": "medium",
+        "summary": "LOT-S09-B is not verifiably released: LOG-INC-003 attaches only a partial OCR COA extract (confidence 0.78) with an illegible QA sign-off/lab stamp, and the original signed PDF is still pending in QMS. In addition, ITM-FG-100 requires a RoHS-3 declaration and a pressure-test log before customer shipment, but neither record appears in the packet for ORD-CUST-9001.",
+        "cited_ids": [
+          "LOG-INC-003",
+          "BAL-002",
+          "ITM-FG-100",
+          "ORD-CUST-9001"
+        ],
+        "recommended_action": "Obtain a clean re-scan and the signed COA PDF for LOT-S09-B, and collect the RoHS-3 declaration and pressure-test log before shipping ORD-CUST-9001."
+      },
+      {
+        "finding_id": "F-006-ALT-MOTOR-BLOCKED",
+        "category": "compliance_risk",
+        "severity": "medium",
+        "summary": "SUB-MOTOR-21 is listed as an alternate to SUB-MOTOR-20 on ITM-FG-100, but ITM-SUB-21 is pending UL re-verification for high-humidity plants and requires bracket adapter BRK-04. No BRK-04 item, inventory, or order record appears in the packet, so the alternate cannot be treated as an available mitigation for the wire shortage until UL status and BRK-04 supply are confirmed.",
+        "cited_ids": [
+          "ITM-FG-100",
+          "ITM-SUB-21",
+          "ITM-SUB-20"
+        ],
+        "recommended_action": "Request UL re-verification status and qualify BRK-04 stock before using SUB-MOTOR-21; otherwise keep the build on SUB-MOTOR-20 and resolve the RAW-WIRE-99 constraint."
+      }
+    ],
+    "missing_data_gaps": [
+      "Signed COA PDF for LOT-S09-B (RAW-SEAL-09, BAL-002); only a partial OCR extract with an illegible QA sign-off is available.",
+      "RoHS-3 declaration and pressure-test log for FG-PUMP-PRO prior to ORD-CUST-9001 shipment.",
+      "UL re-verification status for SUB-MOTOR-21 and item/inventory/order records for bracket adapter BRK-04.",
+      "Verified usable meterage of the 600 m RAW-WIRE-99 shipment on arrival (supplier is trimming ~14 m from Spool #19).",
+      "Confirmed post-customs ETA for RAW-WIRE-99 (2026-12-29 versus possible 2026-12-30).",
+      "FG-PUMP-PRO finished-goods balance record to test whether ORD-CUST-9001 can be covered from stock.",
+      "PART-GEN-017 lot allocation/reservation detail to determine whether on-hand balances can cover ORD-CUST-9099 before the delayed 2026-12-27 batch."
+    ]
+  }
+}
