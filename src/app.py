@@ -1,12 +1,15 @@
 from __future__ import annotations
 
+import inspect
 import json
-import os
 import time
+from dataclasses import asdict, is_dataclass
+from pathlib import Path
 from typing import Any, Literal
-from fastapi import FastAPI, HTTPException
+
+from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 
 # Fallback imports
 try:
@@ -30,33 +33,128 @@ RUNS_STORE_PATH = "data/runs_store.json"
 DATASET_PATH = "data/synthetic_dataset.json"
 
 
+def _call_generate_dataset(
+    seed: int = 42,
+    extra_logs: int = 400,
+    scenario_count: int = 4,
+) -> OperationsDataset:
+    sig = inspect.signature(generate_synthetic_dataset)
+    kwargs: dict[str, Any] = {}
+
+    if "seed" in sig.parameters:
+        kwargs["seed"] = seed
+
+    for param_name in ("extra_logs", "num_extra_logs", "extra_log_entries", "log_count"):
+        if param_name in sig.parameters:
+            kwargs[param_name] = extra_logs
+            break
+
+    for param_name in ("scenario_count", "num_scenarios", "scenarios_count"):
+        if param_name in sig.parameters:
+            kwargs[param_name] = scenario_count
+            break
+
+    return generate_synthetic_dataset(**kwargs)
+
+
+def _call_run_finding_investigation(
+    ds: OperationsDataset,
+    finding: dict[str, Any] | None,
+    max_steps: int,
+) -> Any:
+    sig = inspect.signature(run_finding_investigation)
+    kwargs: dict[str, Any] = {}
+
+    if "max_steps" in sig.parameters:
+        kwargs["max_steps"] = max_steps
+
+    for param_name in ("finding", "finding_data", "finding_dict", "target_finding", "payload"):
+        if param_name in sig.parameters:
+            kwargs[param_name] = finding
+            break
+
+    for ds_param in ("dataset", "ds", "ops_dataset", "operations_dataset"):
+        if ds_param in sig.parameters:
+            kwargs[ds_param] = ds
+            break
+
+    if kwargs and set(kwargs.keys()).issubset(set(sig.parameters.keys())):
+        has_ds_kwarg = any(k in kwargs for k in ("dataset", "ds", "ops_dataset", "operations_dataset"))
+        if has_ds_kwarg:
+            return run_finding_investigation(**kwargs)
+        return run_finding_investigation(ds, **kwargs)
+
+    return run_finding_investigation(ds, finding, max_steps)
+
+
+def _to_serializable(obj: Any) -> Any:
+    if obj is None or isinstance(obj, (str, int, float, bool)):
+        return obj
+    if isinstance(obj, dict):
+        return {str(k): _to_serializable(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_to_serializable(v) for v in obj]
+    if hasattr(obj, "model_dump") and callable(obj.model_dump):
+        return _to_serializable(obj.model_dump())
+    if is_dataclass(obj) and not isinstance(obj, type):
+        return _to_serializable(asdict(obj))
+    if hasattr(obj, "__dict__"):
+        return _to_serializable(vars(obj))
+    return str(obj)
+
+
+def _normalize_store(raw: Any) -> dict[str, Any]:
+    if isinstance(raw, list):
+        return {"runs": raw, "feedback_records": []}
+    if not isinstance(raw, dict):
+        return {"runs": [], "feedback_records": []}
+
+    runs = raw.get("runs")
+    if not isinstance(runs, list):
+        runs = []
+
+    feedback_records = raw.get("feedback_records")
+    if not isinstance(feedback_records, list):
+        feedback_records = []
+
+    normalized = dict(raw)
+    normalized["runs"] = runs
+    normalized["feedback_records"] = feedback_records
+    return normalized
+
+
 def load_runs_store() -> dict[str, Any]:
-    if os.path.exists(RUNS_STORE_PATH):
+    store_file = Path(RUNS_STORE_PATH)
+    if store_file.exists():
         try:
-            with open(RUNS_STORE_PATH, "r", encoding="utf-8") as f:
-                return json.load(f)
+            parsed = json.loads(store_file.read_text(encoding="utf-8"))
+            return _normalize_store(parsed)
         except Exception:
             pass
     return {"runs": [], "feedback_records": []}
 
 
 def save_runs_store(data: dict[str, Any]) -> None:
-    os.makedirs(os.path.dirname(RUNS_STORE_PATH), exist_ok=True)
-    with open(RUNS_STORE_PATH, "w", encoding="utf-8") as f:
-        json.dump(data, f, indent=2)
+    store_file = Path(RUNS_STORE_PATH)
+    store_file.parent.mkdir(parents=True, exist_ok=True)
+    normalized = _normalize_store(data)
+    store_file.write_text(json.dumps(normalized, indent=2), encoding="utf-8")
+
+
+def _write_dataset(ds: OperationsDataset) -> None:
+    dataset_file = Path(DATASET_PATH)
+    dataset_file.parent.mkdir(parents=True, exist_ok=True)
+    dataset_file.write_text(ds.model_dump_json(indent=2), encoding="utf-8")
 
 
 def get_current_dataset() -> OperationsDataset:
-    if not os.path.exists(DATASET_PATH):
-        ds = generate_synthetic_dataset(scenario_count=4)
-        os.makedirs(os.path.dirname(DATASET_PATH), exist_ok=True)
-        with open(DATASET_PATH, "w", encoding="utf-8") as f:
-            f.write(ds.model_dump_json(indent=2))
-        return ds
+    dataset_file = Path(DATASET_PATH)
+    if dataset_file.exists():
+        return OperationsDataset.model_validate_json(dataset_file.read_text(encoding="utf-8"))
 
-    with open(DATASET_PATH, "r", encoding="utf-8") as f:
-        data = json.load(f)
-        return OperationsDataset.model_validate(data)
+    ds = _call_generate_dataset(seed=42, extra_logs=400, scenario_count=4)
+    _write_dataset(ds)
+    return ds
 
 
 class FeedbackRequest(BaseModel):
@@ -91,11 +189,13 @@ def api_get_dataset():
 
 @app.post("/api/runs/generate")
 def api_generate_run():
-    ds = generate_synthetic_dataset(scenario_count=4)
-    os.makedirs(os.path.dirname(DATASET_PATH), exist_ok=True)
-    with open(DATASET_PATH, "w", encoding="utf-8") as f:
-        f.write(ds.model_dump_json(indent=2))
-    return {"status": "success", "message": "Synthetic dataset refreshed.", "scenario_id": ds.scenario_id}
+    ds = _call_generate_dataset(seed=42, extra_logs=400, scenario_count=4)
+    _write_dataset(ds)
+    return {
+        "status": "success",
+        "message": "Synthetic dataset refreshed.",
+        "scenario_id": ds.scenario_id,
+    }
 
 
 @app.post("/api/runs/investigate")
@@ -116,20 +216,24 @@ def api_investigate_finding(req: InvestigateRequest):
         }
 
     start_time = time.time()
-    result = run_finding_investigation(ds, finding=finding_data, max_steps=req.max_steps)
+    result = _call_run_finding_investigation(
+        ds=ds,
+        finding=finding_data,
+        max_steps=req.max_steps,
+    )
     latency_ms = round((time.time() - start_time) * 1000, 2)
 
     run_record = {
-        "run_id": f"RUN-{int(time.time()*1000)}",
+        "run_id": f"RUN-{int(time.time() * 1000)}",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "scenario_id": req.scenario_id,
         "finding": finding_data,
-        "investigation": result,
+        "investigation": _to_serializable(result),
         "latency_ms": latency_ms,
     }
 
     store = load_runs_store()
-    store["runs"].append(run_record)
+    store.setdefault("runs", []).append(run_record)
     save_runs_store(store)
 
     return run_record
@@ -139,7 +243,7 @@ def api_investigate_finding(req: InvestigateRequest):
 def api_submit_feedback(fb: FeedbackRequest):
     store = load_runs_store()
     record = {
-        "feedback_id": f"FB-{int(time.time()*1000)}",
+        "feedback_id": f"FB-{int(time.time() * 1000)}",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "run_id": fb.run_id,
         "scenario_id": fb.scenario_id,
@@ -149,9 +253,13 @@ def api_submit_feedback(fb: FeedbackRequest):
         "override_reason": fb.override_reason,
         "notes": fb.notes,
     }
-    store["feedback_records"].append(record)
+    store.setdefault("feedback_records", []).append(record)
     save_runs_store(store)
-    return {"status": "success", "message": "HITL operator feedback saved.", "feedback_id": record["feedback_id"]}
+    return {
+        "status": "success",
+        "message": "HITL operator feedback saved.",
+        "feedback_id": record["feedback_id"],
+    }
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -251,7 +359,7 @@ def get_console_ui():
         async function loadDataset() {
             const res = await fetch('/api/dataset');
             const data = await res.json();
-            
+
             document.getElementById('dataset-stats').innerHTML = `
                 <div class="row text-center">
                     <div class="col"><h4 class="m-0 text-info">${data.items_count}</h4><small class="text-secondary">Items/BOMs</small></div>
@@ -302,7 +410,7 @@ def get_console_ui():
                 body: JSON.stringify({ scenario_id: scenarioId, max_steps: 5 })
             });
             currentRun = await res.json();
-            
+
             const inv = currentRun.investigation;
             const report = inv.report || {};
             const steps = inv.steps || [];
@@ -375,7 +483,7 @@ def get_console_ui():
         async function submitFeedback(verdict) {
             if (!currentRun) return;
             const notes = document.getElementById('hitl-notes').value;
-            
+
             const res = await fetch('/api/feedback', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },

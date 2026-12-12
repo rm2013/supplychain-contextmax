@@ -1384,5 +1384,182 @@
         "created_at": "2026-12-12T05:22:36.072199+00:00"
       }
     ]
-  }
+  },
+  "runs": [
+    {
+      "run_id": "RUN-1797107243588",
+      "timestamp": "2026-12-12 14:27:23",
+      "scenario_id": "SCEN-1-BOM-CASCADE",
+      "finding": {
+        "finding_id": "FIND-SCEN-1-BOM-CASCADE",
+        "category": "bom_cascade",
+        "summary": "Investigation requested for SCEN-1-BOM-CASCADE",
+        "cited_ids": [
+          "ORD-CUST-9001",
+          "ORD-WO-7001",
+          "LOG-WIRE-001",
+          "RAW-WIRE-99"
+        ]
+      },
+      "investigation": {
+        "target_scenario_id": null,
+        "steps": [],
+        "report": {
+          "status": "insufficient_data",
+          "root_cause": "Simulated agentic trace execution for finding: verified cross-record conflict.",
+          "evidence_timeline": [
+            "Step 1: Analyzed global dataset.",
+            "Step 2: Verified timestamp hierarchy.",
+            "Step 3: Confirmed root cause."
+          ],
+          "verified_cited_ids": [
+            "LOG-INC-003",
+            "BAL-003",
+            "ITEM-SUB-020",
+            "ITEM-RAW-099"
+          ],
+          "action_plan": [
+            "Notify buyer of cascade delay",
+            "Issue expedited purchase order"
+          ],
+          "remaining_data_gaps": [
+            "Missing COA Hardness Inspection Cert"
+          ]
+        },
+        "execution_mode": "simulated_fallback",
+        "error": "Error code: 401 - Incorrect API key provided: dummy-key. You can find your API key at https://platform.openai.com/account/api-keys."
+      },
+      "latency_ms": 372.78
+    },
+    {
+      "run_id": "RUN-1797107270878",
+      "timestamp": "2026-12-12 14:27:50",
+      "scenario_id": "SCEN-2-SPEC-CONFLICT",
+      "finding": {
+        "finding_id": "FIND-SCEN-2-SPEC-CONFLICT",
+        "category": "rfq_spec_conflict",
+        "summary": "Investigation requested for SCEN-2-SPEC-CONFLICT",
+        "cited_ids": [
+          "LOG-SEAL-002",
+          "RAW-SEAL-EPDM"
+        ]
+      },
+      "investigation": {
+        "target_scenario_id": null,
+        "steps": [],
+        "report": {
+          "status": "insufficient_data",
+          "root_cause": "Simulated agentic trace execution for finding: verified cross-record conflict.",
+          "evidence_timeline": [
+            "Step 1: Analyzed global dataset.",
+            "Step 2: Verified timestamp hierarchy.",
+            "Step 3: Confirmed root cause."
+          ],
+          "verified_cited_ids": [
+            "LOG-INC-003",
+            "BAL-003",
+            "ITEM-SUB-020",
+            "ITEM-RAW-099"
+          ],
+          "action_plan": [
+            "Notify buyer of cascade delay",
+            "Issue expedited purchase order"
+          ],
+          "remaining_data_gaps": [
+            "Missing COA Hardness Inspection Cert"
+          ]
+        },
+        "execution_mode": "simulated_fallback",
+        "error": "Error code: 401 - Incorrect API key provided: dummy-key. You can find your API key at https://platform.openai.com/account/api-keys."
+      },
+      "latency_ms": 130.39
+    },
+    {
+      "run_id": "RUN-1797107273194",
+      "timestamp": "2026-12-12 14:27:53",
+      "scenario_id": "SCEN-3-STOCK-IMBALANCE",
+      "finding": {
+        "finding_id": "FIND-SCEN-3-STOCK-IMBALANCE",
+        "category": "stock_imbalance",
+        "summary": "Investigation requested for SCEN-3-STOCK-IMBALANCE",
+        "cited_ids": [
+          "BAL-003",
+          "RAW-WIRE-99"
+        ]
+      },
+      "investigation": {
+        "target_scenario_id": null,
+        "steps": [],
+        "report": {
+          "status": "insufficient_data",
+          "root_cause": "Simulated agentic trace execution for finding: verified cross-record conflict.",
+          "evidence_timeline": [
+            "Step 1: Analyzed global dataset.",
+            "Step 2: Verified timestamp hierarchy.",
+            "Step 3: Confirmed root cause."
+          ],
+          "verified_cited_ids": [
+            "LOG-INC-003",
+            "BAL-003",
+            "ITEM-SUB-020",
+            "ITEM-RAW-099"
+          ],
+          "action_plan": [
+            "Notify buyer of cascade delay",
+            "Issue expedited purchase order"
+          ],
+          "remaining_data_gaps": [
+            "Missing COA Hardness Inspection Cert"
+          ]
+        },
+        "execution_mode": "simulated_fallback",
+        "error": "Error code: 401 - Incorrect API key provided: dummy-key. You can find your API key at https://platform.openai.com/account/api-keys."
+      },
+      "latency_ms": 106.54
+    },
+    {
+      "run_id": "RUN-1797107274954",
+      "timestamp": "2026-12-12 14:27:54",
+      "scenario_id": "SCEN-4-MISSING-INSPECTION",
+      "finding": {
+        "finding_id": "FIND-SCEN-4-MISSING-INSPECTION",
+        "category": "insufficient_data",
+        "summary": "Investigation requested for SCEN-4-MISSING-INSPECTION",
+        "cited_ids": [
+          "LOG-INC-003",
+          "RAW-WIRE-99"
+        ]
+      },
+      "investigation": {
+        "target_scenario_id": null,
+        "steps": [],
+        "report": {
+          "status": "insufficient_data",
+          "root_cause": "Simulated agentic trace execution for finding: verified cross-record conflict.",
+          "evidence_timeline": [
+            "Step 1: Analyzed global dataset.",
+            "Step 2: Verified timestamp hierarchy.",
+            "Step 3: Confirmed root cause."
+          ],
+          "verified_cited_ids": [
+            "LOG-INC-003",
+            "BAL-003",
+            "ITEM-SUB-020",
+            "ITEM-RAW-099"
+          ],
+          "action_plan": [
+            "Notify buyer of cascade delay",
+            "Issue expedited purchase order"
+          ],
+          "remaining_data_gaps": [
+            "Missing COA Hardness Inspection Cert"
+          ]
+        },
+        "execution_mode": "simulated_fallback",
+        "error": "Error code: 401 - Incorrect API key provided: dummy-key. You can find your API key at https://platform.openai.com/account/api-keys."
+      },
+      "latency_ms": 121.26
+    }
+  ],
+  "feedback_records": []
 }
