@@ -1559,6 +1559,231 @@
         "error": "Error code: 401 - Incorrect API key provided: dummy-key. You can find your API key at https://platform.openai.com/account/api-keys."
       },
       "latency_ms": 121.26
+    },
+    {
+      "run_id": "RUN-1797114828253",
+      "timestamp": "2026-12-12 16:33:48",
+      "scenario_id": "SCEN-1-BOM-CASCADE",
+      "finding": {
+        "finding_id": "FIND-SCEN-1-BOM-CASCADE",
+        "category": "bom_cascade",
+        "summary": "Investigation requested for SCEN-1-BOM-CASCADE",
+        "cited_ids": [
+          "ORD-CUST-9001",
+          "ORD-WO-7001",
+          "LOG-WIRE-001",
+          "RAW-WIRE-99"
+        ]
+      },
+      "investigation": {
+        "engine": "langgraph",
+        "steps_used": 4,
+        "max_steps": 5,
+        "tool_trace": [
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "ORD-CUST-9001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "ORD-WO-7001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "LOG-WIRE-001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "RAW-WIRE-99"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "trace_bom_and_stock",
+            "arguments": {
+              "sku": "RAW-WIRE-99"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'trace_bom_and_stock'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "SCEN-1-BOM-CASCADE"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "ORD-CUST-9001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "ORD-WO-7001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "LOG-WIRE-001"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "RAW-WIRE-99"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 3,
+            "tool": "run_deterministic_check",
+            "arguments": {
+              "sku": "RAW-WIRE-99"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'run_deterministic_check'\"}"
+          }
+        ],
+        "report": {
+          "status": "insufficient_data",
+          "summary": "Investigation of SCEN-1-BOM-CASCADE could not proceed: every read-only tool available in this session failed at the backend with errors of the form \"module 'src.agent_tools' has no attribute '<tool>'\". No record was retrieved for any of the four cited IDs (ORD-CUST-9001, ORD-WO-7001, LOG-WIRE-001, RAW-WIRE-99), so no BOM cascade, stock balance, or timestamp could be checked or confirmed.",
+          "findings_check": "Attempted get_record_by_id on each cited ID, trace_bom_and_stock on RAW-WIRE-99, search_logs on each cited ID and on 'SCEN-1-BOM-CASCADE', and run_deterministic_check on RAW-WIRE-99. All returned tool-exposure errors, not 'record not found' results. This is an infrastructure/configuration failure, not evidence about the records themselves. No data was obtained, so no verification of a BOM cascade, no date reconciliation, and no stock/reservation check was possible. The BOM chain was deliberately not inferred from the ID naming, since that would be speculation rather than verification.",
+          "recommended_plan": [
+            "Fix the tool backend so get_record_by_id, trace_bom_and_stock, search_logs and run_deterministic_check are registered in src.agent_tools.",
+            "Re-run the investigation: pull ORD-CUST-9001, ORD-WO-7001, LOG-WIRE-001 and RAW-WIRE-99.",
+            "Trace the BOM parent/child chain from RAW-WIRE-99 up to the finished SKU on ORD-WO-7001.",
+            "Compare stock balances and reservations against the ORD-CUST-9001 demand date, reconciling any conflicting dates by the latest timestamp.",
+            "If tools remain unavailable, route the four cited IDs to manual records review."
+          ],
+          "remaining_gaps": [
+            "No record data for ORD-CUST-9001 (customer order).",
+            "No record data for ORD-WO-7001 (work order).",
+            "No record data for LOG-WIRE-001 (wire log).",
+            "No record data for RAW-WIRE-99 (raw material).",
+            "No BOM structure or stock balance available.",
+            "No timestamps available, so no date-conflict resolution was possible.",
+            "All read-only tools non-functional in this session."
+          ],
+          "verified_cited_ids": []
+        }
+      },
+      "latency_ms": 16979.76
+    },
+    {
+      "run_id": "RUN-1797114859465",
+      "timestamp": "2026-12-12 16:34:19",
+      "scenario_id": "SCEN-2-SPEC-CONFLICT",
+      "finding": {
+        "finding_id": "FIND-SCEN-2-SPEC-CONFLICT",
+        "category": "rfq_spec_conflict",
+        "summary": "Investigation requested for SCEN-2-SPEC-CONFLICT",
+        "cited_ids": [
+          "LOG-SEAL-002",
+          "RAW-SEAL-EPDM"
+        ]
+      },
+      "investigation": {
+        "engine": "langgraph",
+        "steps_used": 3,
+        "max_steps": 5,
+        "tool_trace": [
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "LOG-SEAL-002"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "get_record_by_id",
+            "arguments": {
+              "record_id": "RAW-SEAL-EPDM"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'get_record_by_id'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "SCEN-2-SPEC-CONFLICT"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 1,
+            "tool": "search_logs",
+            "arguments": {
+              "query": "seal spec conflict"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'search_logs'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "trace_bom_and_stock",
+            "arguments": {
+              "sku": "RAW-SEAL-EPDM"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'trace_bom_and_stock'\"}"
+          },
+          {
+            "step": 2,
+            "tool": "run_deterministic_check",
+            "arguments": {
+              "sku": "RAW-SEAL-EPDM"
+            },
+            "result_preview": "{\"error\": \"module 'src.agent_tools' has no attribute 'run_deterministic_check'\"}"
+          }
+        ],
+        "report": {
+          "status": "insufficient_data",
+          "summary": "Investigation of FIND-SCEN-2-SPEC-CONFLICT (rfq_spec_conflict) could not proceed: every read-only tool call failed with a backend configuration error (module 'src.agent_tools' has no attribute for get_record_by_id, search_logs, trace_bom_and_stock, run_deterministic_check). Neither cited record (LOG-SEAL-002, RAW-SEAL-EPDM) could be retrieved, so the conflicting seal specifications could not be compared, timestamped, or resolved.",
+          "findings_check": "Not performed. The finding alleges an RFQ specification conflict between LOG-SEAL-002 and RAW-SEAL-EPDM. No record content, spec values, timestamps, email thread, or OCR log was accessible, so the conflict can be neither confirmed nor refuted. No signature or COA evidence was available either, and none is assumed to exist.",
+          "recommended_plan": [
+            "Restore or repair the agent tool backend so the read-only record, search, BOM/stock, and deterministic-check tools are callable.",
+            "Re-run the investigation: retrieve LOG-SEAL-002 and RAW-SEAL-EPDM and compare their specification fields.",
+            "Where spec values differ, resolve using the latest timestamp per the date-conflict rule, and record which record is authoritative.",
+            "Inspect the related email thread and any OCR text of supplier documents for the seal specification.",
+            "Confirm whether a signed supplier spec sheet or COA supports the winning specification; if it is absent, keep the finding open as insufficient_data.",
+            "Re-issue the final status as verified, conflict_confirmed, or insufficient_data based on the retrieved evidence."
+          ],
+          "remaining_gaps": [
+            "Cited record LOG-SEAL-002 could not be retrieved.",
+            "Cited record RAW-SEAL-EPDM could not be retrieved.",
+            "No spec values or timestamps are available to resolve the conflict.",
+            "No related email thread or OCR log could be searched.",
+            "No signature or COA evidence was available or verified."
+          ],
+          "verified_cited_ids": []
+        }
+      },
+      "latency_ms": 12172.1
     }
   ],
   "feedback_records": []

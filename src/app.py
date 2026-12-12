@@ -3,6 +3,7 @@ from __future__ import annotations
 import inspect
 import json
 import time
+import os
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -11,16 +12,15 @@ from fastapi import FastAPI
 from fastapi.responses import HTMLResponse
 from pydantic import BaseModel
 
-# Fallback imports
 try:
     from src.schemas import OperationsDataset, Finding, AgentInvestigationReport
-    from src.agent_tools import DatasetToolkit
-    from src.agent_runner import run_finding_investigation
+    import src.agent_tools as agent_tools
+    from src.agent_runner import run_agent_investigation
     from scripts.generate_dataset import generate_synthetic_dataset
 except ImportError:
     from src.schemas import OperationsDataset, Finding, AgentInvestigationReport
-    from src.agent_tools import DatasetToolkit
-    from src.agent_runner import run_finding_investigation
+    import src.agent_tools as agent_tools
+    from src.agent_runner import run_agent_investigation
     from scripts.generate_dataset import generate_synthetic_dataset
 
 app = FastAPI(
@@ -32,6 +32,20 @@ app = FastAPI(
 RUNS_STORE_PATH = "data/runs_store.json"
 DATASET_PATH = "data/synthetic_dataset.json"
 
+
+
+def _load_dotenv_if_present() -> None:
+    env_path = Path(__file__).resolve().parent.parent / ".env"
+    if not env_path.exists():
+        return
+    for line in env_path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        val = val.strip().strip('"').strip("'")
+        os.environ.setdefault(key, val)
 
 def _call_generate_dataset(
     seed: int = 42,
@@ -55,36 +69,6 @@ def _call_generate_dataset(
             break
 
     return generate_synthetic_dataset(**kwargs)
-
-
-def _call_run_finding_investigation(
-    ds: OperationsDataset,
-    finding: dict[str, Any] | None,
-    max_steps: int,
-) -> Any:
-    sig = inspect.signature(run_finding_investigation)
-    kwargs: dict[str, Any] = {}
-
-    if "max_steps" in sig.parameters:
-        kwargs["max_steps"] = max_steps
-
-    for param_name in ("finding", "finding_data", "finding_dict", "target_finding", "payload"):
-        if param_name in sig.parameters:
-            kwargs[param_name] = finding
-            break
-
-    for ds_param in ("dataset", "ds", "ops_dataset", "operations_dataset"):
-        if ds_param in sig.parameters:
-            kwargs[ds_param] = ds
-            break
-
-    if kwargs and set(kwargs.keys()).issubset(set(sig.parameters.keys())):
-        has_ds_kwarg = any(k in kwargs for k in ("dataset", "ds", "ops_dataset", "operations_dataset"))
-        if has_ds_kwarg:
-            return run_finding_investigation(**kwargs)
-        return run_finding_investigation(ds, **kwargs)
-
-    return run_finding_investigation(ds, finding, max_steps)
 
 
 def _to_serializable(obj: Any) -> Any:
@@ -215,11 +199,19 @@ def api_investigate_finding(req: InvestigateRequest):
             "cited_ids": target_scen.get("expected_ids", []),
         }
 
+    target_query = (
+        (finding_data or {}).get("summary")
+        or (f"Investigate scenario {req.scenario_id}" if req.scenario_id else "Investigate operations dataset")
+    )
+    context_hint = json.dumps(finding_data or target_scen or {}, default=str)
+
     start_time = time.time()
-    result = _call_run_finding_investigation(
-        ds=ds,
-        finding=finding_data,
-        max_steps=req.max_steps,
+    result = run_agent_investigation(
+        dataset=ds,
+        agent_tools_module=agent_tools,
+        target_query=target_query,
+        context_hint=context_hint,
+        max_steps=5,
     )
     latency_ms = round((time.time() - start_time) * 1000, 2)
 
@@ -291,7 +283,7 @@ def get_console_ui():
                 <small class="text-secondary">Agentic Contextmaxxing & Human-in-the-Loop (HITL) Decision Console</small>
             </div>
             <div>
-                <span class="badge bg-primary px-3 py-2 fs-6">Model: subq-savant-1.4 (Prompt Caching Active)</span>
+                <span class="badge bg-primary px-3 py-2 fs-6">Model: subq-savant-1.4 (LangGraph Verification)</span>
             </div>
         </header>
 
@@ -325,7 +317,7 @@ def get_console_ui():
                     </div>
                     <div class="card-body">
                         <div id="investigation-output">
-                            <p class="text-muted text-center py-5">Select a scenario on the left to trigger the Agentic Tool Investigation workflow.</p>
+                            <p class="text-muted text-center py-5">Select a scenario on the left to trigger the LangGraph Tool Investigation workflow.</p>
                         </div>
                     </div>
                 </div>
@@ -399,7 +391,7 @@ def get_console_ui():
             document.getElementById('investigation-output').innerHTML = `
                 <div class="text-center py-5">
                     <div class="spinner-border text-primary mb-3" role="status"></div>
-                    <p class="text-light">SubQ Savant Agent executing multi-turn tool reasoning over context packet...</p>
+                    <p class="text-light">SubQ Savant LangGraph Agent executing bounded tool reasoning...</p>
                 </div>
             `;
             document.getElementById('hitl-card').classList.add('d-none');
@@ -411,9 +403,9 @@ def get_console_ui():
             });
             currentRun = await res.json();
 
-            const inv = currentRun.investigation;
+            const inv = currentRun.investigation || {};
             const report = inv.report || {};
-            const steps = inv.steps || [];
+            const steps = inv.tool_trace || inv.steps || [];
 
             let badgeClass = 'badge-verified';
             if (report.status === 'insufficient_data') badgeClass = 'badge-insufficient';
@@ -423,57 +415,65 @@ def get_console_ui():
             document.getElementById('run-status-badge').innerText = `Status: ${report.status || 'Complete'}`;
 
             let stepsHtml = '';
-            steps.forEach(s => {
+            steps.forEach((s, idx) => {
+                const stepNum = s.step ?? (idx + 1);
+                const toolName = s.tool ?? s.tool_name ?? 'tool';
+                const obsText = s.result_preview ?? s.observation_summary ?? '';
                 stepsHtml += `
                     <div class="step-box">
                         <div class="d-flex justify-content-between align-items-center mb-1">
-                            <strong class="text-primary">Step ${s.step}: Tool Call <code>${s.tool_name}()</code></strong>
+                            <strong class="text-primary">Step ${stepNum}: Tool Call <code>${toolName}()</code></strong>
                         </div>
-                        <p class="small text-secondary mb-1"><strong>Arguments:</strong> <code>${JSON.stringify(s.arguments)}</code></p>
-                        <p class="small text-light mb-0"><strong>Observation:</strong> ${s.observation_summary}</p>
+                        <p class="small text-secondary mb-1"><strong>Arguments:</strong> <code>${JSON.stringify(s.arguments || {})}</code></p>
+                        <p class="small text-light mb-0"><strong>Observation:</strong> ${obsText}</p>
                     </div>
                 `;
             });
 
+            const summaryText = report.summary || report.root_cause || 'No summary returned.';
+            const planItems = report.recommended_plan || report.action_plan || [];
+            const gapItems = report.remaining_gaps || report.remaining_data_gaps || [];
+            const citedIds = report.verified_cited_ids || [];
+
             let actionHtml = '';
-            (report.action_plan || []).forEach(act => {
+            planItems.forEach(act => {
                 actionHtml += `<li class="small text-light">${act}</li>`;
             });
 
             let gapsHtml = '';
-            (report.remaining_data_gaps || []).forEach(gap => {
+            gapItems.forEach(gap => {
                 gapsHtml += `<li class="small text-warning">${gap}</li>`;
             });
 
             document.getElementById('investigation-output').innerHTML = `
                 <div class="mb-3">
-                    <h5 class="text-light mb-1">Root Cause Summary</h5>
-                    <p class="p-2 rounded bg-dark border border-secondary text-info small mb-3">${report.root_cause || 'No root cause identified.'}</p>
+                    <h5 class="text-light mb-1">Investigation Summary</h5>
+                    <p class="p-2 rounded bg-dark border border-secondary text-info small mb-3">${summaryText}</p>
                 </div>
 
                 <div class="mb-3">
                     <h6 class="text-secondary">Agent Tool Call Execution Trace (${steps.length} steps)</h6>
-                    ${stepsHtml}
+                    ${stepsHtml || '<p class="small text-muted">No tool calls recorded.</p>'}
                 </div>
 
                 <div class="row mb-3">
                     <div class="col-md-6">
                         <div class="p-3 bg-dark rounded border border-secondary">
-                            <h6 class="text-success mb-2">Recommended Action Plan</h6>
+                            <h6 class="text-success mb-2">Recommended Plan</h6>
                             <ol class="ps-3 mb-0">${actionHtml || '<li class="small text-muted">None specified</li>'}</ol>
                         </div>
                     </div>
                     <div class="col-md-6">
                         <div class="p-3 bg-dark rounded border border-secondary">
-                            <h6 class="text-warning mb-2">Remaining Data Gaps</h6>
+                            <h6 class="text-warning mb-2">Remaining Gaps</h6>
                             <ul class="ps-3 mb-0">${gapsHtml || '<li class="small text-muted">No data gaps reported.</li>'}</ul>
                         </div>
                     </div>
                 </div>
 
                 <div>
-                    <h6 class="text-secondary">Verified Record Citations</h6>
-                    <div class="json-box">${JSON.stringify(report.verified_cited_ids || [], null, 2)}</div>
+                    <h6 class="text-secondary">Verified Cited IDs</h6>
+                    <div class="json-box">${JSON.stringify(citedIds, null, 2)}</div>
                 </div>
             `;
 
