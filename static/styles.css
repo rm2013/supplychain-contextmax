@@ -1,0 +1,61 @@
+body {
+    background-color: #0f172a;
+    color: #e2e8f0;
+    font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+}
+
+.card {
+    background-color: #1e293b;
+    border: 1px solid #334155;
+    color: #e2e8f0;
+    margin-bottom: 1rem;
+}
+
+.card-header {
+    background-color: #0f172a;
+    border-bottom: 1px solid #334155;
+    font-weight: 600;
+}
+
+.badge-verified {
+    background-color: #059669;
+}
+
+.badge-insufficient {
+    background-color: #d97706;
+}
+
+.badge-conflict {
+    background-color: #dc2626;
+}
+
+.step-box {
+    background-color: #0f172a;
+    border-left: 4px solid #3b82f6;
+    padding: 0.75rem;
+    margin-bottom: 0.75rem;
+    border-radius: 4px;
+}
+
+.json-box {
+    background-color: #020617;
+    color: #38bdf8;
+    padding: 0.75rem;
+    border-radius: 6px;
+    font-family: monospace;
+    font-size: 0.85rem;
+    max-height: 220px;
+    overflow-y: auto;
+}
+
+.btn-hitl {
+    font-weight: 600;
+    text-transform: uppercase;
+    font-size: 0.75rem;
+    letter-spacing: 0.5px;
+}
+
+.stage-pill {
+    font-size: 0.75rem;
+    letter-spacing: 0.4px;
+}

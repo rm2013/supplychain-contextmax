@@ -1,0 +1,143 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>SubQ Savant Operations Co-Pilot &amp; HITL Console</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="/static/styles.css" rel="stylesheet">
+</head>
+<body class="p-4">
+    <div class="container-fluid">
+        <header class="d-flex justify-content-between align-items-center mb-4 pb-3 border-bottom border-secondary">
+            <div>
+                <h2 class="fw-bold text-white m-0">SubQ Savant Operations Co-Pilot</h2>
+                <small class="text-secondary">Detached Single-Pass Discovery &rarr; Bounded LangGraph Hops &rarr; Conditional HITL</small>
+            </div>
+            <div class="d-flex gap-2 align-items-center">
+                <span class="badge bg-primary px-3 py-2 stage-pill">subq-savant-1.4 (4M Context)</span>
+                <span class="badge bg-dark border border-info text-info px-3 py-2 stage-pill">Background Job + LangGraph</span>
+            </div>
+        </header>
+
+        <div class="row">
+            <div class="col-md-4">
+                <div class="card">
+                    <div class="card-header">Stage 1 &bull; Detached Dataset &amp; Single-Pass Job</div>
+                    <div class="card-body">
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small text-secondary mb-1">Seed</label>
+                                <input type="number" id="job-seed" class="form-control form-control-sm bg-dark text-light border-secondary" value="42">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small text-secondary mb-1">Target Input Tokens (opt.)</label>
+                                <input type="number" id="job-target-tokens" class="form-control form-control-sm bg-dark text-light border-secondary" placeholder="e.g. 3500000">
+                            </div>
+                        </div>
+                        <div class="row g-2 mb-2">
+                            <div class="col-6">
+                                <label class="form-label small text-secondary mb-1">Extra Logs</label>
+                                <input type="number" id="job-extra-logs" class="form-control form-control-sm bg-dark text-light border-secondary" value="400">
+                            </div>
+                            <div class="col-6">
+                                <label class="form-label small text-secondary mb-1">Scenarios</label>
+                                <input type="number" id="job-scenarios" class="form-control form-control-sm bg-dark text-light border-secondary" value="4">
+                            </div>
+                        </div>
+                        <div class="form-check mb-2">
+                            <input class="form-check-input" type="checkbox" id="job-regen" checked>
+                            <label class="form-check-label small text-secondary" for="job-regen">Regenerate dataset before single-pass run</label>
+                        </div>
+                        <div class="d-flex gap-2 mb-3">
+                            <button onclick="startSinglePassJob()" class="btn btn-sm btn-warning text-dark fw-bold flex-fill">Start Detached Single-Pass</button>
+                            <button onclick="pollJobs()" class="btn btn-sm btn-outline-info">Sync Status</button>
+                        </div>
+                        <div id="job-status-box" class="p-2 rounded bg-dark border border-secondary small text-secondary">
+                            No background job tracked yet. You can close or reload the page anytime while a long single-pass run finishes on disk.
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header">Dataset Telemetry</div>
+                    <div class="card-body" id="dataset-stats">
+                        <small class="text-secondary">Loading dataset metadata...</small>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Planted Scenarios (Direct Test Triggers)</span>
+                        <button onclick="refreshDatasetQuick()" class="btn btn-sm btn-outline-light">Quick Refresh</button>
+                    </div>
+                    <div class="card-body" id="scenarios-container">
+                        <div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div>
+                    </div>
+                </div>
+            </div>
+
+            <div class="col-md-8">
+                <div class="card d-none" id="single-pass-findings-card">
+                    <div class="card-header d-flex justify-content-between align-items-center gap-2">
+                        <div class="d-flex align-items-center gap-2 flex-wrap">
+                            <span>Single-Pass Discovery Findings</span>
+                            <span id="single-pass-meta" class="badge bg-info text-dark"></span>
+                        </div>
+                        <button
+                            class="btn btn-sm btn-outline-info"
+                            type="button"
+                            data-bs-toggle="collapse"
+                            data-bs-target="#singlePassFindingsCollapse"
+                            aria-expanded="false"
+                            aria-controls="singlePassFindingsCollapse"
+                            id="toggle-findings-btn"
+                        >
+                            Show Findings
+                        </button>
+                    </div>
+                    <div class="collapse" id="singlePassFindingsCollapse">
+                        <div class="card-body" id="single-pass-findings-body"></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center">
+                        <span>Stage 2 &bull; Bounded LangGraph Verification Trace</span>
+                        <span id="run-status-badge" class="badge bg-secondary">Idle</span>
+                    </div>
+                    <div class="card-body">
+                        <div id="investigation-output">
+                            <p class="text-secondary text-center py-5">Run a single-pass discovery job, expand a discovered finding to verify, or trigger a scenario to start bounded LangGraph verification.</p>
+                        </div>
+                    </div>
+                </div>
+
+                <div class="card d-none" id="hitl-card">
+                    <div class="card-header bg-dark text-warning fw-bold d-flex justify-content-between align-items-center">
+                        <span>Stage 3 &bull; Conditional Human-in-the-Loop (HITL) Gate</span>
+                        <span id="hitl-gate-badge" class="badge bg-warning text-dark">Evaluating</span>
+                    </div>
+                    <div class="card-body">
+                        <div id="hitl-banner" class="alert alert-warning py-2 px-3 small mb-3"></div>
+                        <div class="mb-3">
+                            <label class="form-label text-light small">Operator / Override Notes:</label>
+                            <input type="text" id="hitl-notes" class="form-control bg-dark text-light border-secondary" placeholder="Optional notes for operator sign-off or FDE audit log...">
+                        </div>
+                        <div class="d-flex flex-wrap gap-2">
+                            <button onclick="submitFeedback('true_positive')" class="btn btn-success btn-hitl flex-fill">Approve (True Positive)</button>
+                            <button onclick="submitFeedback('insufficient_data')" class="btn btn-warning btn-hitl flex-fill">Flag Missing Data</button>
+                            <button onclick="submitFeedback('false_positive')" class="btn btn-danger btn-hitl flex-fill">Reject (False Positive)</button>
+                            <button onclick="submitFeedback('executed')" class="btn btn-primary btn-hitl flex-fill">Mark Executed</button>
+                        </div>
+                        <div id="feedback-confirmation" class="small text-info mt-2"></div>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.0/dist/js/bootstrap.bundle.min.js"></script>
+    <script src="/static/app.js"></script>
+</body>
+</html>

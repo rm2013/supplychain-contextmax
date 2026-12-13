@@ -5,6 +5,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 app_module = pytest.importorskip("src.app")
+storage_module = pytest.importorskip("src.storage")
+investigations_route = pytest.importorskip("src.routes.investigations")
 
 
 def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dataset):
@@ -13,15 +15,12 @@ def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dat
     dataset_file = tmp_path / "synthetic_dataset.json"
     dataset_file.write_text(sample_dataset.model_dump_json(), encoding="utf-8")
 
-    monkeypatch.setattr(app_module, "RUNS_STORE_PATH", str(runs_store_file))
-    monkeypatch.setattr(app_module, "DATASET_PATH", str(dataset_file))
+    monkeypatch.setattr(storage_module, "RUNS_STORE_PATH", runs_store_file)
+    monkeypatch.setattr(storage_module, "DATASET_PATH", dataset_file)
+    monkeypatch.setattr(storage_module, "get_current_dataset", lambda: sample_dataset)
+    monkeypatch.setattr(investigations_route, "get_current_dataset", lambda: sample_dataset)
     monkeypatch.setattr(
-        app_module,
-        "get_current_dataset",
-        lambda: sample_dataset,
-    )
-    monkeypatch.setattr(
-        app_module,
+        investigations_route,
         "run_agent_investigation",
         lambda dataset, agent_tools_module, target_query, context_hint="", max_steps=5: {
             "engine": "langgraph",
