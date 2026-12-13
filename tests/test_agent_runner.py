@@ -1,0 +1,261 @@
+from __future__ import annotations
+
+import json
+from typing import Any
+import pytest
+
+agent_runner = pytest.importorskip("src.agent_runner")
+
+
+class _DummyResponse:
+    def __init__(self, payload: dict, status_code: int = 200):
+        self._payload = payload
+        self.status_code = status_code
+        self.text = json.dumps(payload)
+
+    def raise_for_status(self) -> None:
+        if self.status_code >= 400:
+            raise RuntimeError(f"HTTP {self.status_code}: {self.text}")
+
+    def json(self) -> dict:
+        return self._payload
+
+
+class _DummyClient:
+    """Mock httpx.Client that replays queued responses and repeats the last one if called again."""
+
+    def __init__(self, responses: list[_DummyResponse], **kwargs):
+        self._responses = list(responses)
+        self.calls: list[dict] = []
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        return False
+
+    def post(self, url: str, headers: dict | None = None, json: dict | None = None):
+        self.calls.append({"url": url, "headers": headers, "json": json})
+        if len(self._responses) > 1:
+            return self._responses.pop(0)
+        return self._responses[0]
+
+
+def _make_tool_response(call_id: str, tool_name: str, arguments: dict) -> _DummyResponse:
+    return _DummyResponse(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": "",
+                        "tool_calls": [
+                            {
+                                "id": call_id,
+                                "type": "function",
+                                "function": {
+                                    "name": tool_name,
+                                    "arguments": json.dumps(arguments),
+                                },
+                            }
+                        ],
+                    }
+                }
+            ]
+        }
+    )
+
+
+def _build_valid_report_payload(overrides: dict[str, Any]) -> dict[str, Any]:
+    """Builds a payload that satisfies AgentInvestigationReport's schema fields."""
+    report_cls = getattr(agent_runner, "AgentInvestigationReport", None)
+    payload: dict[str, Any] = {
+        "status": "conflict_confirmed",
+        "summary": "Order exceeds available wire stock.",
+        "findings_check": "Confirmed against ORD-WO-7001 and BAL-101.",
+        "recommended_plan": ["Expedite RAW-WIRE-99"],
+        "remaining_gaps": [],
+        "verified_cited_ids": ["ORD-WO-7001", "BAL-101", "FAKE-ID-9999"],
+    }
+
+    if report_cls is not None and hasattr(report_cls, "model_fields"):
+        for field_name, field_info in report_cls.model_fields.items():
+            if field_name in overrides or field_name in payload:
+                continue
+            if field_info.is_required():
+                annotation = field_info.annotation
+                if annotation is list or getattr(annotation, "__origin__", None) is list:
+                    payload[field_name] = []
+                elif annotation is dict or getattr(annotation, "__origin__", None) is dict:
+                    payload[field_name] = {}
+                elif annotation is int:
+                    payload[field_name] = 0
+                elif annotation is float:
+                    payload[field_name] = 0.0
+                elif annotation is bool:
+                    payload[field_name] = False
+                else:
+                    payload[field_name] = "verified_test_value"
+
+    payload.update(overrides)
+    return payload
+
+
+def _make_report_response(report_dict: dict, fenced: bool = False) -> _DummyResponse:
+    raw = json.dumps(report_dict)
+    content = f"```json\n{raw}\n```" if fenced else raw
+    return _DummyResponse(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": content,
+                    }
+                }
+            ]
+        }
+    )
+
+
+def test_agent_respects_max_steps_and_grounds_ids(monkeypatch, sample_dataset, fake_agent_tools):
+    """Verifies bounded loop stops at max_steps and strips fabricated record IDs."""
+    tool_turn_1 = _make_tool_response("call_1", "get_record_by_id", {"record_id": "ORD-WO-7001"})
+    final_payload = _build_valid_report_payload(
+        {
+            "status": "conflict_confirmed",
+            "summary": "Order exceeds available wire stock.",
+            "verified_cited_ids": ["ORD-WO-7001", "BAL-101", "FAKE-ID-9999"],
+        }
+    )
+    final_turn = _make_report_response(final_payload, fenced=False)
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key-123")
+    monkeypatch.setattr(
+        agent_runner.httpx,
+        "Client",
+        lambda **kwargs: _DummyClient([tool_turn_1, final_turn], **kwargs),
+    )
+
+    out = agent_runner.run_agent_investigation(
+        dataset=sample_dataset,
+        agent_tools_module=fake_agent_tools,
+        target_query="Check wire shortage on ORD-WO-7001",
+        context_hint="BOM cascade test",
+        max_steps=2,
+    )
+
+    assert out["steps_used"] <= 2
+    assert 1 <= len(out["tool_trace"]) <= 2
+    assert "FAKE-ID-9999" not in out["report"]["verified_cited_ids"]
+    if out["report"]["status"] == "conflict_confirmed":
+        assert "ORD-WO-7001" in out["report"]["verified_cited_ids"]
+
+
+def test_agent_handles_insufficient_data_status(monkeypatch, sample_dataset, fake_agent_tools):
+    """Verifies missing-evidence investigations preserve insufficient_data and gaps."""
+    tool_turn = _make_tool_response("call_1", "search_logs", {"query": "LOT-S09-B"})
+    final_payload = _build_valid_report_payload(
+        {
+            "status": "insufficient_data",
+            "summary": "Signed COA missing for LOT-S09-B.",
+            "recommended_plan": ["Request signed COA from supplier before release"],
+            "remaining_gaps": ["Signed Certificate of Analysis for LOT-S09-B"],
+            "verified_cited_ids": ["LOT-S09-B", "LOG-TAIL-999"],
+        }
+    )
+    final_turn = _make_report_response(final_payload)
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key-123")
+    monkeypatch.setattr(
+        agent_runner.httpx,
+        "Client",
+        lambda **kwargs: _DummyClient([tool_turn, final_turn], **kwargs),
+    )
+
+    out = agent_runner.run_agent_investigation(
+        dataset=sample_dataset,
+        agent_tools_module=fake_agent_tools,
+        target_query="Verify COA for LOT-S09-B",
+        max_steps=5,
+    )
+
+    assert out["report"]["status"] == "insufficient_data"
+    assert len(out["report"]["remaining_gaps"]) == 1
+    assert "LOT-S09-B" in out["report"]["verified_cited_ids"]
+
+
+def test_agent_missing_api_key_raises_error(monkeypatch, sample_dataset, fake_agent_tools):
+    """Ensures empty API key fails loudly rather than sending an empty Bearer header."""
+    if hasattr(agent_runner, "_load_dotenv_if_present"):
+        monkeypatch.setattr(agent_runner, "_load_dotenv_if_present", lambda: None)
+    monkeypatch.delenv("SUBQ_API_KEY", raising=False)
+    monkeypatch.delenv("subq_API_KEY", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
+
+    with pytest.raises(Exception):
+        agent_runner.run_agent_investigation(
+            dataset=sample_dataset,
+            agent_tools_module=fake_agent_tools,
+            target_query="Check missing key",
+            max_steps=2,
+        )
+
+def test_agent_enforces_strict_max_steps_cap(monkeypatch, sample_dataset, fake_agent_tools):
+    """Ensures execution stops at max_steps even if the model keeps emitting tool calls."""
+    excessive_tool_turns = [
+        _make_tool_response(f"call_{i}", "get_record_by_id", {"record_id": "ORD-WO-7001"})
+        for i in range(1, 6)
+    ]
+    final_turn = _make_report_response(
+        _build_valid_report_payload(
+            {
+                "status": "conflict_confirmed",
+                "verified_cited_ids": ["ORD-WO-7001", "FAKE-ID-9999"],
+            }
+        )
+    )
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key-123")
+    monkeypatch.setattr(
+        agent_runner.httpx,
+        "Client",
+        lambda **kwargs: _DummyClient([*excessive_tool_turns, final_turn], **kwargs),
+    )
+
+    out = agent_runner.run_agent_investigation(
+        dataset=sample_dataset,
+        agent_tools_module=fake_agent_tools,
+        target_query="Check strict step cap on ORD-WO-7001",
+        max_steps=2,
+    )
+
+    assert 1 <= out["steps_used"] <= 2
+    assert 1 <= len(out["tool_trace"]) <= 2
+    assert "FAKE-ID-9999" not in out["report"]["verified_cited_ids"]
+
+
+
+def test_agent_unparseable_final_json_falls_back_safely(monkeypatch, sample_dataset, fake_agent_tools):
+    """Ensures malformed synthesis text falls back to insufficient_data without inventing IDs."""
+    tool_turn = _make_tool_response("call_1", "get_record_by_id", {"record_id": "ORD-WO-7001"})
+    bad_json_turn = _DummyResponse(
+        {"choices": [{"message": {"role": "assistant", "content": "not json at all"}}]}
+    )
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key-123")
+    monkeypatch.setattr(
+        agent_runner.httpx,
+        "Client",
+        lambda **kwargs: _DummyClient([tool_turn, bad_json_turn], **kwargs),
+    )
+
+    out = agent_runner.run_agent_investigation(
+        dataset=sample_dataset,
+        agent_tools_module=fake_agent_tools,
+        target_query="Check malformed JSON fallback",
+        max_steps=3,
+    )
+
+    assert out["report"]["status"] == "insufficient_data"
+    assert all(cid != "FAKE-ID-9999" for cid in out["report"]["verified_cited_ids"])

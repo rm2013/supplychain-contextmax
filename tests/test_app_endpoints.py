@@ -1,0 +1,77 @@
+from __future__ import annotations
+
+import json
+from fastapi.testclient import TestClient
+import pytest
+
+app_module = pytest.importorskip("src.app")
+
+
+def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dataset):
+    """Tests GET /api/dataset, POST /api/runs/investigate, and POST /api/feedback."""
+    runs_store_file = tmp_path / "runs_store.json"
+    dataset_file = tmp_path / "synthetic_dataset.json"
+    dataset_file.write_text(sample_dataset.model_dump_json(), encoding="utf-8")
+
+    monkeypatch.setattr(app_module, "RUNS_STORE_PATH", str(runs_store_file))
+    monkeypatch.setattr(app_module, "DATASET_PATH", str(dataset_file))
+    monkeypatch.setattr(
+        app_module,
+        "get_current_dataset",
+        lambda: sample_dataset,
+    )
+    monkeypatch.setattr(
+        app_module,
+        "run_agent_investigation",
+        lambda dataset, agent_tools_module, target_query, context_hint="", max_steps=5: {
+            "engine": "langgraph",
+            "steps_used": 1,
+            "max_steps": max_steps,
+            "tool_trace": [
+                {
+                    "step": 1,
+                    "tool": "get_record_by_id",
+                    "arguments": {"record_id": "ORD-WO-7001"},
+                    "result_preview": '{"found": true}',
+                }
+            ],
+            "report": {
+                "status": "conflict_confirmed",
+                "summary": f"Verified: {target_query}",
+                "findings_check": "OK",
+                "recommended_plan": ["Review order"],
+                "remaining_gaps": [],
+                "verified_cited_ids": ["ORD-WO-7001"],
+            },
+        },
+    )
+
+    client = TestClient(app_module.app)
+
+    ds_resp = client.get("/api/dataset")
+    assert ds_resp.status_code == 200
+    assert ds_resp.json()["scenario_id"] == "SCN-TEST-01"
+
+    inv_resp = client.post(
+        "/api/runs/investigate",
+        json={"scenario_id": "SCN-BOM-1", "max_steps": 5},
+    )
+    assert inv_resp.status_code == 200
+    run_payload = inv_resp.json()
+    assert run_payload["run_id"].startswith("RUN-")
+    assert run_payload["investigation"]["report"]["status"] == "conflict_confirmed"
+
+    saved_store = json.loads(runs_store_file.read_text(encoding="utf-8"))
+    assert len(saved_store["runs"]) == 1
+
+    fb_resp = client.post(
+        "/api/feedback",
+        json={
+            "run_id": run_payload["run_id"],
+            "scenario_id": "SCN-BOM-1",
+            "verdict": "true_positive",
+            "notes": "Verified in unit test",
+        },
+    )
+    assert fb_resp.status_code == 200
+    assert fb_resp.json()["feedback_id"].startswith("FB-")
