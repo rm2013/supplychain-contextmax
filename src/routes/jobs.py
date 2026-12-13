@@ -1,6 +1,10 @@
 from __future__ import annotations
 
+import asyncio
+import json
+
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from src.job_manager import start_single_pass_job
@@ -57,3 +61,32 @@ def api_get_job(job_id: str):
     if not job:
         raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
     return job
+
+
+@router.get("/api/jobs/{job_id}/stream")
+async def api_stream_job(job_id: str):
+    """Server-sent events for live job progress (UI falls back to polling)."""
+    if not get_job(job_id):
+        raise HTTPException(status_code=404, detail=f"Job '{job_id}' not found.")
+
+    async def event_stream():
+        last_payload: str | None = None
+        while True:
+            job = get_job(job_id)
+            if job is None:
+                yield "event: error\ndata: {\"detail\": \"Job disappeared\"}\n\n"
+                return
+            payload = json.dumps(job, default=str)
+            if payload != last_payload:
+                yield f"event: job\ndata: {payload}\n\n"
+                last_payload = payload
+            if job.get("status") in {"completed", "failed"}:
+                yield "event: done\ndata: {}\n\n"
+                return
+            await asyncio.sleep(1.0)
+
+    return StreamingResponse(
+        event_stream(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )

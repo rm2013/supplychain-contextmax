@@ -22,7 +22,7 @@ def test_detached_job_lifecycle_and_sorting(monkeypatch, tmp_path, sample_datase
     monkeypatch.setattr(storage_module, "get_current_dataset", lambda: sample_dataset)
     monkeypatch.setattr(job_manager, "DATASET_PATH", ds_file)
     monkeypatch.setattr(job_manager, "get_current_dataset", lambda: sample_dataset)
-    monkeypatch.setattr(job_manager, "_load_env_file", lambda: None)
+    monkeypatch.setattr(job_manager, "load_env_file", lambda: None)
     monkeypatch.setattr(
         job_manager,
         "build_context_packet",

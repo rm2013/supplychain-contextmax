@@ -59,3 +59,24 @@ body {
     font-size: 0.75rem;
     letter-spacing: 0.4px;
 }
+
+pre.json-box {
+    margin-bottom: 0;
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.table-dark {
+    --bs-table-bg: transparent;
+}
+
+#evidence-output pre,
+#approval-container pre {
+    max-height: 160px;
+}
+
+.badge[role="button"],
+button.badge {
+    border: 1px solid #0ea5e9;
+    cursor: pointer;
+}

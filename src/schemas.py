@@ -88,6 +88,7 @@ class Finding(BaseModel):
     summary: str
     cited_ids: list[str] = Field(default_factory=list)
     recommended_action: str
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
 
 class SavantAssessment(BaseModel):
@@ -105,9 +106,24 @@ class AgentStep(BaseModel):
 
 
 class AgentInvestigationReport(BaseModel):
-    status: Literal["verified", "insufficient_data", "conflict_confirmed"]
-    root_cause: str
-    evidence_timeline: list[str] = Field(default_factory=list)
+    status: Literal["verified", "insufficient_data", "conflict_confirmed"] = "insufficient_data"
+    summary: str = ""
+    findings_check: str = ""
+    recommended_plan: list[str] = Field(default_factory=list)
+    remaining_gaps: list[str] = Field(default_factory=list)
     verified_cited_ids: list[str] = Field(default_factory=list)
-    action_plan: list[str] = Field(default_factory=list)
-    remaining_data_gaps: list[str] = Field(default_factory=list)
+    confidence: float = Field(default=0.5, ge=0.0, le=1.0)
+
+
+class ActionProposal(BaseModel):
+    proposal_id: str
+    action_type: Literal["create_purchase_order", "expedite_shipment", "transfer_stock"]
+    sku: str
+    quantity: float
+    rationale: str = ""
+    dry_run: dict[str, Any] = Field(default_factory=dict)
+    status: Literal["pending_approval", "approved", "rejected"] = "pending_approval"
+    created_at: str = ""
+    run_id: str | None = None
+    approved_by: str | None = None
+    approved_at: str | None = None

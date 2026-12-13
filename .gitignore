@@ -17,3 +17,14 @@ build/
 .vscode/
 .idea/
 .DS_Store
+
+# Runtime state & generated fixtures (regenerable)
+data/jobs_store.json
+data/runs_store.json
+data/synthetic_dataset.json
+data/synthetic_ops.json
+data/eval_report.json
+.*.lock
+.*.tmp
+data/eval_history.json
+data/actions_store.json

@@ -5,12 +5,14 @@ import time
 import uuid
 from typing import Any
 
+from src.env_loader import is_offline, load_env_file, resolve_model
 from src.packet_builder import build_context_packet
-from src.savant_runner import _load_env_file, run_savant_packet
+from src.savant_runner import PROMPT_VERSION, run_savant_packet
 from src.storage import (
     DATASET_PATH,
     append_run_record,
     call_generate_dataset,
+    dataset_sha256,
     estimate_packet_tokens,
     get_current_dataset,
     get_job,
@@ -28,7 +30,7 @@ def _run_background_single_pass_job(
     target_input_tokens: int | None,
     regenerate_dataset: bool,
 ) -> None:
-    _load_env_file()
+    load_env_file()
     job = get_job(job_id) or {"job_id": job_id}
     started_perf = time.perf_counter()
 
@@ -52,6 +54,12 @@ def _run_background_single_pass_job(
         else:
             ds = get_current_dataset()
 
+        provenance = {
+            "dataset_sha256": dataset_sha256(ds),
+            "prompt_version": PROMPT_VERSION,
+            "model": resolve_model(),
+            "offline_mode": is_offline(),
+        }
         job.update(
             {
                 "status": "running",
@@ -59,6 +67,7 @@ def _run_background_single_pass_job(
                 "progress_note": "Assembling full context packet (no chunking or RAG)...",
                 "scenario_id": ds.scenario_id,
                 "estimated_packet_tokens": estimate_packet_tokens(ds),
+                "provenance": provenance,
             }
         )
         upsert_job(job)
@@ -92,6 +101,7 @@ def _run_background_single_pass_job(
                 "latency_ms": savant_out.get("latency_ms"),
                 "usage": to_serializable(savant_out.get("usage") or {}),
                 "assessment": assessment,
+                "provenance": provenance,
                 "completed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
         )
@@ -107,26 +117,39 @@ def _run_background_single_pass_job(
                 "latency_ms": savant_out.get("latency_ms"),
                 "usage": to_serializable(savant_out.get("usage") or {}),
                 "assessment": assessment,
+                "provenance": provenance,
             }
         )
 
     except Exception as exc:  # noqa: BLE001
         elapsed_s = round(time.perf_counter() - started_perf, 2)
+        error_text = f"{type(exc).__name__}: {exc}"
         job.update(
             {
                 "status": "failed",
                 "phase": "failed",
                 "elapsed_seconds": elapsed_s,
-                "error": f"{type(exc).__name__}: {exc}",
-                "progress_note": f"Background single-pass job failed: {type(exc).__name__}: {exc}",
+                "error": error_text,
+                "progress_note": f"Background single-pass job failed: {error_text}",
                 "completed_at": time.strftime("%Y-%m-%d %H:%M:%S"),
             }
         )
         upsert_job(job)
+        append_run_record(
+            {
+                "run_id": f"SINGLE-{job_id}",
+                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                "kind": "single_pass_discovery",
+                "status": "failed",
+                "scenario_id": job.get("scenario_id"),
+                "error": error_text,
+                "elapsed_seconds": elapsed_s,
+            }
+        )
 
 
 def start_single_pass_job(config: dict[str, Any]) -> dict[str, Any]:
-    _load_env_file()
+    load_env_file()
     job_id = f"JOB-{uuid.uuid4().hex[:8]}"
     job_obj = {
         "job_id": job_id,

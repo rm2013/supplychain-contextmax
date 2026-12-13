@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import os
 from types import SimpleNamespace
 import pytest
 
 savant_runner = pytest.importorskip("src.savant_runner")
+env_loader = pytest.importorskip("src.env_loader")
 
 
 def test_dotenv_loading_without_export(monkeypatch, tmp_path):
@@ -12,8 +14,8 @@ def test_dotenv_loading_without_export(monkeypatch, tmp_path):
     monkeypatch.delenv("SUBQ_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
 
-    savant_runner._load_env_file()
-    assert savant_runner.os.environ.get("SUBQ_API_KEY") == "env-test-key"
+    env_loader.load_env_file()
+    assert os.environ.get("SUBQ_API_KEY") == "env-test-key"
 
 
 def test_json_repair_and_fallback(monkeypatch):

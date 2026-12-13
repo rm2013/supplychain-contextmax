@@ -187,8 +187,8 @@ def test_agent_handles_insufficient_data_status(monkeypatch, sample_dataset, fak
 
 def test_agent_missing_api_key_raises_error(monkeypatch, sample_dataset, fake_agent_tools):
     """Ensures empty API key fails loudly rather than sending an empty Bearer header."""
-    if hasattr(agent_runner, "_load_dotenv_if_present"):
-        monkeypatch.setattr(agent_runner, "_load_dotenv_if_present", lambda: None)
+    env_loader = pytest.importorskip("src.env_loader")
+    monkeypatch.setattr(env_loader, "load_env_file", lambda: None)
     monkeypatch.delenv("SUBQ_API_KEY", raising=False)
     monkeypatch.delenv("subq_API_KEY", raising=False)
     monkeypatch.delenv("OPENAI_API_KEY", raising=False)
@@ -259,3 +259,31 @@ def test_agent_unparseable_final_json_falls_back_safely(monkeypatch, sample_data
 
     assert out["report"]["status"] == "insufficient_data"
     assert all(cid != "FAKE-ID-9999" for cid in out["report"]["verified_cited_ids"])
+
+
+def test_agent_rejects_tool_outside_allowlist(monkeypatch, sample_dataset, fake_agent_tools):
+    """Only schema-declared tools may be dispatched, even if the module exposes other attributes."""
+    fake_agent_tools.private_helper = lambda ds: {"leaked": True}
+    bad_turn = _make_tool_response("call_bad", "private_helper", {})
+    final_turn = _make_report_response(
+        _build_valid_report_payload(
+            {"status": "verified", "remaining_gaps": [], "verified_cited_ids": []}
+        )
+    )
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key-123")
+    monkeypatch.setattr(
+        agent_runner.httpx,
+        "Client",
+        lambda **kwargs: _DummyClient([bad_turn, final_turn], **kwargs),
+    )
+
+    out = agent_runner.run_agent_investigation(
+        dataset=sample_dataset,
+        agent_tools_module=fake_agent_tools,
+        target_query="Attempt to call a non-declared tool",
+        max_steps=2,
+    )
+
+    assert out["tool_trace"][0]["tool"] == "private_helper"
+    assert "not available" in out["tool_trace"][0]["result_preview"]

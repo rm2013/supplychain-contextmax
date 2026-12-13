@@ -2,6 +2,7 @@ let currentRun = null;
 let currentFindings = [];
 let activeJobId = null;
 let pollTimer = null;
+let jobSource = null;
 
 function escapeHtml(value) {
     return String(value ?? '')
@@ -81,7 +82,34 @@ async function startSinglePassJob() {
     const job = await res.json();
     activeJobId = job.job_id;
     renderJobStatus(job);
-    startPolling();
+    subscribeJob(activeJobId);
+}
+
+function subscribeJob(jobId) {
+    if (!window.EventSource) {
+        startPolling();
+        return;
+    }
+    if (jobSource) jobSource.close();
+    try {
+        jobSource = new EventSource(`/api/jobs/${encodeURIComponent(jobId)}/stream`);
+    } catch (err) {
+        startPolling();
+        return;
+    }
+    jobSource.addEventListener('job', ev => {
+        try { renderJobStatus(JSON.parse(ev.data)); } catch (err) { /* ignore malformed frame */ }
+    });
+    jobSource.addEventListener('done', () => {
+        if (jobSource) jobSource.close();
+        jobSource = null;
+        pollJobs();
+    });
+    jobSource.onerror = () => {
+        if (jobSource) jobSource.close();
+        jobSource = null;
+        startPolling();
+    };
 }
 
 function startPolling() {
@@ -283,9 +311,16 @@ async function runInvestigation({ scenarioId = null, finding = null }) {
 
         <div>
             <h6 class="text-secondary">Grounded Dataset IDs (<code>verified_cited_ids</code>)</h6>
-            <div class="json-box">${escapeHtml(JSON.stringify(citedIds, null, 2))}</div>
+            <div class="mb-1">${citedIds.length
+                ? citedIds.map(id => `<button type="button" class="badge bg-dark border border-info text-info me-1 mb-1" onclick="openEvidence('${escapeHtml(id)}')">${escapeHtml(id)}</button>`).join('')
+                : '<span class="text-secondary small">No grounded IDs returned.</span>'}</div>
         </div>
     `;
+
+    renderApprovals(currentRun.proposed_actions || []);
+    document.getElementById('followup-card').classList.remove('d-none');
+    document.getElementById('followup-output').innerHTML = '';
+
 
     const hitlCard = document.getElementById('hitl-card');
     const hitlBadge = document.getElementById('hitl-gate-badge');
@@ -327,3 +362,176 @@ async function submitFeedback(verdict) {
 
 loadDataset();
 pollJobs();
+
+
+async function loadHealth() {
+    const badge = document.getElementById('health-badge');
+    try {
+        const res = await fetch('/api/health');
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        const data = await res.json();
+        badge.className = `badge px-3 py-2 stage-pill ${data.offline_mode ? 'bg-warning text-dark' : 'bg-success text-white'}`;
+        badge.innerText = `${data.offline_mode ? 'Offline Demo' : 'Live Model'} \u2022 ${data.model}`;
+        badge.title = `Confidence gate ${data.confidence_threshold} \u2022 jobs ${data.jobs_count} \u2022 runs ${data.runs_count}`;
+    } catch (err) {
+        badge.className = 'badge bg-danger px-3 py-2 stage-pill';
+        badge.innerText = 'Health unavailable';
+    }
+}
+
+async function loadEvalHistory() {
+    const el = document.getElementById('eval-trend');
+    try {
+        const res = await fetch('/api/eval/history');
+        const data = await res.json();
+        const reports = (data.reports || []).slice(-5).reverse();
+        if (!reports.length) {
+            el.innerHTML = '<small class="text-secondary">No eval runs recorded. Run <code>python scripts/run_eval.py</code>.</small>';
+            return;
+        }
+        el.innerHTML = `
+            <div class="table-responsive">
+                <table class="table table-sm table-dark align-middle mb-0">
+                    <thead><tr><th>When</th><th>Mode</th><th>Pass</th><th>F1</th><th>Brier</th></tr></thead>
+                    <tbody>${reports.map(r => `
+                        <tr>
+                            <td class="small text-secondary">${escapeHtml((r.timestamp || '').slice(5, 16))}</td>
+                            <td><span class="badge bg-dark border border-info text-info">${escapeHtml(r.mode)}</span></td>
+                            <td>${Math.round((r.pass_rate || 0) * 100)}%</td>
+                            <td>${Math.round((r.avg_id_f1 || 0) * 100)}%</td>
+                            <td>${Number(r.brier_score || 0).toFixed(3)}</td>
+                        </tr>`).join('')}</tbody>
+                </table>
+            </div>`;
+    } catch (err) {
+        el.innerHTML = '<small class="text-danger">Eval history unavailable.</small>';
+    }
+}
+
+function renderApprovals(actions) {
+    const card = document.getElementById('approval-card');
+    const container = document.getElementById('approval-container');
+    if (!actions.length) {
+        card.classList.add('d-none');
+        container.innerHTML = '';
+        return;
+    }
+    container.innerHTML = actions.map(a => {
+        const dry = a.dry_run || {};
+        const statusClass = a.status === 'approved' ? 'bg-success' : (a.status === 'rejected' ? 'bg-danger' : 'bg-warning text-dark');
+        return `
+            <div class="p-2 mb-2 rounded bg-dark border border-secondary">
+                <div class="d-flex justify-content-between align-items-center">
+                    <strong class="text-light">${escapeHtml(a.proposal_id)}</strong>
+                    <span class="badge ${statusClass}">${escapeHtml(a.status || 'pending_approval')}</span>
+                </div>
+                <div class="small text-secondary mb-1">${escapeHtml(a.action_type)} &bull; ${escapeHtml(a.sku)} &bull; qty ${escapeHtml(a.quantity)}</div>
+                <div class="small text-info mb-2">${escapeHtml(a.rationale || '')}</div>
+                <div class="row g-2 mb-2">
+                    <div class="col-md-6"><div class="small text-secondary">Before</div><pre class="json-box mb-0">${escapeHtml(JSON.stringify(dry.before || {}, null, 2))}</pre></div>
+                    <div class="col-md-6"><div class="small text-secondary">After (dry run)</div><pre class="json-box mb-0">${escapeHtml(JSON.stringify(dry.after || {}, null, 2))}</pre></div>
+                </div>
+                <div class="small text-warning mb-2">Diff: ${escapeHtml(JSON.stringify(dry.diff || {}))}</div>
+                <div class="small text-secondary mb-2">Side effects: ${escapeHtml((dry.side_effects || []).join(' '))}</div>
+                <div class="d-flex gap-2">
+                    <button class="btn btn-sm btn-success" onclick="decideAction('${escapeHtml(a.proposal_id)}', 'approve')">Approve</button>
+                    <button class="btn btn-sm btn-outline-danger" onclick="decideAction('${escapeHtml(a.proposal_id)}', 'reject')">Reject</button>
+                </div>
+            </div>`;
+    }).join('');
+    card.classList.remove('d-none');
+}
+
+async function decideAction(proposalId, decision) {
+    const note = document.getElementById('hitl-notes').value;
+    const res = await fetch(`/api/actions/${encodeURIComponent(proposalId)}/${decision}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ approved_by: 'op_planner_1', note: note })
+    });
+    const data = await res.json();
+    if (!res.ok) {
+        alert(data.detail || `Action failed (${res.status})`);
+        return;
+    }
+    if (currentRun) {
+        currentRun.proposed_actions = (currentRun.proposed_actions || []).map(
+            a => a.proposal_id === proposalId ? { ...a, ...data } : a
+        );
+        renderApprovals(currentRun.proposed_actions);
+    }
+}
+
+async function submitFollowup() {
+    if (!currentRun) {
+        document.getElementById('followup-output').innerHTML = '<span class="text-warning">Run an investigation first.</span>';
+        return;
+    }
+    const input = document.getElementById('followup-question');
+    const question = input.value.trim();
+    if (!question) return;
+    const out = document.getElementById('followup-output');
+    out.innerHTML = '<span class="text-warning">Running bounded follow-up...</span>';
+    let res;
+    try {
+        res = await fetch(`/api/runs/${encodeURIComponent(currentRun.run_id)}/followup`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ question: question, max_steps: 4 })
+        });
+    } catch (err) {
+        out.innerHTML = `<span class="text-danger">Network error: ${escapeHtml(err)}</span>`;
+        return;
+    }
+    const data = await res.json();
+    if (!res.ok) {
+        out.innerHTML = `<span class="text-danger">${escapeHtml(data.detail || res.status)}</span>`;
+        return;
+    }
+    currentRun = data;
+    const report = (data.investigation || {}).report || {};
+    out.innerHTML = `
+        <div class="p-2 rounded bg-dark border border-secondary">
+            <strong class="text-info">${escapeHtml(data.followup_question || question)}</strong>
+            <div class="text-light mt-1">${escapeHtml(report.summary || 'No summary returned.')}</div>
+            <div class="text-secondary mt-1">Status: ${escapeHtml(report.status)} &bull; confidence ${escapeHtml(report.confidence)}</div>
+        </div>`;
+    renderApprovals(data.proposed_actions || []);
+    input.value = '';
+}
+
+async function openEvidence(recordId) {
+    const id = String(recordId || '').trim();
+    if (!id) return;
+    document.getElementById('evidence-record-id').value = id;
+    const out = document.getElementById('evidence-output');
+    out.innerHTML = '<span class="text-warning">Loading evidence...</span>';
+    let res;
+    try {
+        res = await fetch(`/api/records/${encodeURIComponent(id)}`);
+    } catch (err) {
+        out.innerHTML = `<span class="text-danger">Network error: ${escapeHtml(err)}</span>`;
+        return;
+    }
+    const data = await res.json();
+    if (!res.ok) {
+        out.innerHTML = `<span class="text-danger">${escapeHtml(data.detail || res.status)}</span>`;
+        return;
+    }
+    const matches = (data.matches || []).map(m => `<pre class="json-box mb-1">${escapeHtml(JSON.stringify(m, null, 2))}</pre>`).join('');
+    const conflicts = (data.conflicts || []).length
+        ? data.conflicts.map(c => `<div class="alert alert-warning py-1 px-2 mb-1"><strong>${escapeHtml(c.field)}</strong>: ${escapeHtml(c.values.map(v => `${v.record_type}:${v.value}`).join(' vs '))}</div>`).join('')
+        : '<div class="text-success small mb-1">No conflicting values across matched records.</div>';
+    const logs = (data.logs || []).map(l => `<div class="border-start border-secondary ps-2 mb-1"><code>${escapeHtml(l.log_id)}</code> ${escapeHtml(l.log_type)}: ${escapeHtml(l.details)}</div>`).join('')
+        || '<span class="text-secondary">No related logs.</span>';
+    out.innerHTML = `
+        <div class="mb-2"><strong class="text-light">${escapeHtml(id)}</strong> &bull; ${data.found ? '<span class="text-success">found</span>' : '<span class="text-warning">not found</span>'}</div>
+        ${conflicts}
+        ${matches || '<div class="text-secondary small">No matching records.</div>'}
+        <hr class="border-secondary">
+        <div class="text-secondary mb-1">Related logs</div>
+        ${logs}`;
+}
+
+loadHealth();
+loadEvalHistory();
