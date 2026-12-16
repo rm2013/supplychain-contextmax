@@ -9,6 +9,7 @@ delimiters that the model prompt tells the model to treat as inert data.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # (pattern name, compiled regex) - kept narrow to avoid flagging normal prose.
 _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -64,19 +65,35 @@ _INJECTION_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 UNTRUSTED_OPEN = "<UNTRUSTED_DATA"
 UNTRUSTED_CLOSE = "</UNTRUSTED_DATA>"
 
-# Neutralizes delimiter forgery attempts inside untrusted content.
-_MARKER_REWRITES = (
-    (UNTRUSTED_CLOSE, "[escaped closing untrusted marker]"),
-    (UNTRUSTED_OPEN, "[escaped opening untrusted marker]"),
-    ("<|", "&lt;|"),
-    ("|>", "|&gt;"),
-)
+# Any case/whitespace variant of the delimiter must be neutralized, otherwise
+# `</untrusted_data >` would close the wrapper early.
+_UNTRUSTED_TAG_RE = re.compile(r"<\s*/?\s*UNTRUSTED_DATA\b[^>]*>", re.IGNORECASE)
+_HIDDEN_CONTROL_RE = re.compile(r"[\u200b-\u200f\u202a-\u202e\u2060-\u206f\ufeff]")
+_WHITESPACE_RE = re.compile(r"\s+")
+
+
+def _normalize_for_scan(text: str) -> str:
+    """Normalizes compatibility forms and strips invisible controls before matching."""
+    normalized = unicodedata.normalize("NFKC", text or "")
+    normalized = _HIDDEN_CONTROL_RE.sub("", normalized)
+    return _WHITESPACE_RE.sub(" ", normalized)
 
 
 def scan_untrusted_text(text: str) -> list[dict[str, str]]:
     """Returns every instruction-like match found in untrusted text."""
     findings: list[dict[str, str]] = []
-    haystack = text or ""
+    raw = text or ""
+    haystack = _normalize_for_scan(raw)
+
+    hidden = _HIDDEN_CONTROL_RE.findall(raw)
+    if hidden:
+        findings.append(
+            {
+                "pattern": "hidden_unicode_controls",
+                "match": f"{len(hidden)} invisible/bidi control character(s) present",
+            }
+        )
+
     for name, pattern in _INJECTION_PATTERNS:
         for match in pattern.finditer(haystack):
             findings.append({"pattern": name, "match": match.group(0)[:160]})
@@ -89,8 +106,9 @@ def has_injection_risk(text: str) -> bool:
 
 def _neutralize_markers(text: str) -> str:
     safe = text or ""
-    for marker, replacement in _MARKER_REWRITES:
-        safe = safe.replace(marker, replacement)
+    safe = _UNTRUSTED_TAG_RE.sub("[escaped untrusted marker]", safe)
+    # Chat-style control tokens are also defanged.
+    safe = safe.replace("<|", "&lt;|").replace("|>", "|&gt;")
     return safe
 
 

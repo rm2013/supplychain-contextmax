@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
+from typing import Any
 
 
 def find_env_file() -> Path | None:
@@ -24,12 +25,15 @@ def load_env_file() -> None:
     except OSError:
         return
 
+    load_dotenv_fn: Any = None
     try:
-        from dotenv import load_dotenv
+        from dotenv import load_dotenv as _load_dotenv
     except ImportError:
-        load_dotenv = None
-    if load_dotenv is not None:
-        load_dotenv(dotenv_path=env_path, override=False)
+        pass
+    else:
+        load_dotenv_fn = _load_dotenv
+    if load_dotenv_fn is not None:
+        load_dotenv_fn(dotenv_path=env_path, override=False)
 
     for raw_line in lines:
         line = raw_line.strip()
@@ -79,7 +83,9 @@ def is_offline() -> bool:
 def resolve_confidence_threshold() -> float:
     load_env_file()
     raw = os.environ.get("HITL_CONFIDENCE_THRESHOLD")
+    if raw is None or not raw.strip():
+        return 0.6
     try:
-        return max(0.0, min(1.0, float(raw))) if raw not in (None, "") else 0.6
+        return max(0.0, min(1.0, float(raw)))
     except (TypeError, ValueError):
         return 0.6

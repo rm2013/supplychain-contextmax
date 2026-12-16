@@ -28,3 +28,12 @@ data/eval_report.json
 .*.tmp
 data/eval_history.json
 data/actions_store.json
+data/dataset_snapshots/
+
+# Tooling caches & reports
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.mypy_cache/
+.ruff_cache/

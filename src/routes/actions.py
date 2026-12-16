@@ -29,7 +29,12 @@ def api_get_action(proposal_id: str):
 
 
 def _decide(proposal_id: str, status: str, req: ActionDecision) -> dict[str, Any]:
-    action = update_action_status(proposal_id, status, approved_by=req.approved_by)
+    try:
+        action = update_action_status(
+            proposal_id, status, approved_by=req.approved_by, note=req.note
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not action:
         raise HTTPException(status_code=404, detail=f"Action '{proposal_id}' not found.")
     return {

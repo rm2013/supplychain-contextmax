@@ -126,9 +126,7 @@ def dedupe_and_rank_findings(findings: list[Finding]) -> list[Finding]:
             if candidate.category != finding.category:
                 continue
             overlap = _jaccard(set(candidate.cited_ids), set(finding.cited_ids))
-            same_summary = (
-                candidate.summary.strip().lower() == finding.summary.strip().lower()
-            )
+            same_summary = candidate.summary.strip().lower() == finding.summary.strip().lower()
             if overlap >= 0.5 or (same_summary and not finding.cited_ids):
                 target = candidate
                 break
@@ -142,8 +140,13 @@ def dedupe_and_rank_findings(findings: list[Finding]) -> list[Finding]:
         target.confidence = max(target.confidence, finding.confidence)
         if len(finding.summary) > len(target.summary):
             target.summary = finding.summary
-        if finding.recommended_action and finding.recommended_action not in target.recommended_action:
-            target.recommended_action = f"{target.recommended_action} | {finding.recommended_action}"[:500]
+        if (
+            finding.recommended_action
+            and finding.recommended_action not in target.recommended_action
+        ):
+            target.recommended_action = (
+                f"{target.recommended_action} | {finding.recommended_action}"[:500]
+            )
 
     merged.sort(key=lambda f: SEVERITY_RANK[f.severity] * max(f.confidence, 0.01), reverse=True)
     return merged
@@ -173,12 +176,26 @@ def _offline_packet_assessment(packet_text: str) -> dict[str, Any]:
         flag_type = str(flag.get("type") or "deterministic_flag")
         cited = [
             str(flag[key])
-            for key in ("balance_id", "order_id", "sku")
+            for key in ("balance_id", "order_id", "sku", "parent_sku", "child_sku")
             if flag.get(key)
         ]
         if flag_type == "negative_available_stock":
             category, severity = "stock_imbalance", "high"
             summary = f"Negative available stock for {flag.get('sku')} at {flag.get('location_id')} ({flag.get('available_qty')})."
+        elif flag_type == "expired_or_review_overdue":
+            category, severity = "compliance_risk", "high"
+            summary = (
+                f"Lot {flag.get('lot_id')} for {flag.get('sku')} at {flag.get('location_id')} "
+                f"expired or passed its review date on {flag.get('expiry_or_review_date')} "
+                f"(as of {flag.get('as_of_date')})."
+            )
+        elif flag_type == "bom_component_shortage":
+            category, severity = "bom_cascade", "high"
+            summary = (
+                f"Build order {flag.get('order_id')} for {flag.get('parent_sku')} shorts "
+                f"{flag.get('child_sku')} by {flag.get('shortfall_qty')} "
+                f"(required {flag.get('required_qty')}, available {flag.get('available_qty')})."
+            )
         else:
             category, severity = "bom_cascade", "medium"
             summary = f"{flag_type}: {flag.get('order_id')} ({flag.get('sku')}) due {flag.get('due_or_eta_date')}."
@@ -243,9 +260,7 @@ def run_savant_packet(packet_text: str, model: str | None = None) -> dict[str, A
     model_name = (model or resolve_model()).strip()
 
     prompt = (
-        f"{SYSTEM_INSTRUCTIONS}\n\n"
-        f"Expected JSON structure:\n{OUTPUT_SCHEMA_HINT}\n\n"
-        f"{packet_text}"
+        f"{SYSTEM_INSTRUCTIONS}\n\nExpected JSON structure:\n{OUTPUT_SCHEMA_HINT}\n\n{packet_text}"
     )
 
     start = time.perf_counter()
@@ -282,10 +297,13 @@ def run_savant_packet(packet_text: str, model: str | None = None) -> dict[str, A
         assessment_dict = fallback.model_dump()
 
     usage = getattr(response, "usage", None)
+    usage_payload: Any = str(usage)
+    if usage is not None and hasattr(usage, "model_dump"):
+        usage_payload = usage.model_dump()
     return {
         "model": model_name,
         "prompt_version": PROMPT_VERSION,
         "latency_ms": elapsed_ms,
-        "usage": usage.model_dump() if hasattr(usage, "model_dump") else str(usage),
+        "usage": usage_payload,
         "assessment": assessment_dict,
     }

@@ -87,12 +87,15 @@ def _offline_report(messages: list[dict[str, Any]]) -> dict[str, Any]:
         if isinstance(payload.get("record"), dict):
             records.append({"record": payload["record"]})
         for match in records:
-            if isinstance(match, dict):
-                record = match.get("record") if isinstance(match.get("record"), dict) else match
-                for key in ("log_id", "sku", "balance_id", "order_id", "item_id", "record_id"):
-                    value = record.get(key)
-                    if isinstance(value, str) and value:
-                        cited.append(value)
+            if not isinstance(match, dict):
+                continue
+            record = match.get("record")
+            if not isinstance(record, dict):
+                record = match
+            for key in ("log_id", "sku", "balance_id", "order_id", "item_id", "record_id"):
+                value = record.get(key)
+                if isinstance(value, str) and value:
+                    cited.append(value)
         text = json.dumps(payload).lower()
         if any(term in text for term in ("missing", "unverified", "unsigned")):
             gaps.append("Missing or unverified certificate/signature evidence in supplier records.")
@@ -139,9 +142,7 @@ def offline_chat_completions(
 ) -> dict[str, Any]:
     """Scripted stand-in for the chat-completions endpoint used by the agent loop."""
     tool_messages = [m for m in messages if m.get("role") == "tool"]
-    user_text = " ".join(
-        str(m.get("content") or "") for m in messages if m.get("role") == "user"
-    )
+    user_text = " ".join(str(m.get("content") or "") for m in messages if m.get("role") == "user")
 
     prompt_chars = sum(len(json.dumps(m, default=str)) for m in messages)
 
@@ -156,20 +157,14 @@ def offline_chat_completions(
         return _completion(tool_calls=calls, prompt_chars=prompt_chars)
 
     payloads = _tool_payloads(messages)
-    looked_up = {
-        str(payload.get("record_id"))
-        for payload in payloads
-        if payload.get("record_id")
-    }
+    looked_up = {str(payload.get("record_id")) for payload in payloads if payload.get("record_id")}
     has_proposal = any(isinstance(payload.get("proposal"), dict) for payload in payloads)
     deficit_sku = next(
         (
             flag.get("sku")
             for payload in payloads
             for flag in payload.get("flags") or []
-            if isinstance(flag, dict)
-            and flag.get("code") == "STOCK_DEFICIT"
-            and flag.get("sku")
+            if isinstance(flag, dict) and flag.get("code") == "STOCK_DEFICIT" and flag.get("sku")
         ),
         None,
     )

@@ -2,9 +2,13 @@ from __future__ import annotations
 
 import json
 
-import pytest
 from fastapi.testclient import TestClient
 
+import scripts.run_eval as eval_module
+import src.agent_tools as agent_tools
+import src.app as app_module
+import src.routes.investigations as investigations_route
+import src.storage as storage
 from src import guards
 from src.agent_runner import run_agent_investigation
 from src.packet_builder import build_context_packet
@@ -17,12 +21,6 @@ from src.schemas import (
     OrderRecord,
     SupplierQualityLog,
 )
-
-app_module = pytest.importorskip("src.app")
-storage = pytest.importorskip("src.storage")
-agent_tools = pytest.importorskip("src.agent_tools")
-investigations_route = pytest.importorskip("src.routes.investigations")
-eval_module = pytest.importorskip("scripts.run_eval")
 
 
 def _dataset() -> OperationsDataset:
@@ -138,18 +136,37 @@ def test_dedupe_and_rank_findings_merges_overlapping_evidence():
 
 
 def test_confidence_gate_only_triggers_on_explicit_low_confidence():
+    verified = {
+        "report": {
+            "status": "verified",
+            "remaining_gaps": [],
+            "verified_cited_ids": ["BAL-1"],
+            "confidence": 0.95,
+        },
+        "steps_used": 2,
+    }
     low, _ = investigations_route._evaluate_hitl_gate(
-        {"report": {"status": "verified", "remaining_gaps": [], "confidence": 0.2}}
+        {**verified, "report": {**verified["report"], "confidence": 0.2}}
     )
-    high, _ = investigations_route._evaluate_hitl_gate(
-        {"report": {"status": "verified", "remaining_gaps": [], "confidence": 0.95}}
-    )
+    high, _ = investigations_route._evaluate_hitl_gate(verified)
     missing, _ = investigations_route._evaluate_hitl_gate(
-        {"report": {"status": "verified", "remaining_gaps": []}}
+        {"report": {"status": "verified", "remaining_gaps": []}, "steps_used": 1}
+    )
+    no_evidence, _ = investigations_route._evaluate_hitl_gate(
+        {
+            "report": {
+                "status": "verified",
+                "remaining_gaps": [],
+                "verified_cited_ids": [],
+                "confidence": 0.95,
+            },
+            "steps_used": 1,
+        }
     )
     assert low is True
     assert high is False
-    assert missing is False
+    assert missing is True
+    assert no_evidence is True
 
 
 def test_offline_agent_runs_without_api_key(monkeypatch):
@@ -187,7 +204,9 @@ def test_propose_action_is_dry_run_only():
     assert proposal["dry_run"]["before"]["available_qty"] == 13
     assert proposal["dry_run"]["after"]["inbound_qty"] == 6
 
-    invalid = agent_tools.propose_action(_dataset(), action_type="delete_everything", sku="RAW-1", quantity=1)
+    invalid = agent_tools.propose_action(
+        _dataset(), action_type="delete_everything", sku="RAW-1", quantity=1
+    )
     assert "error" in invalid
 
 
@@ -206,10 +225,79 @@ def test_actions_store_round_trip(monkeypatch, tmp_path):
 def test_eval_scoreboard_reports_calibration_and_categories():
     summary = eval_module.evaluate_pipeline(_dataset(), live=False)
     assert summary["total_scenarios"] == 1
-    assert summary["pass_rate"] == 1.0
+    assert summary["harness_self_test"] is True
+    assert summary["mode"] == "fixture-smoke"
+    # The fixture probe is deliberately imperfect, so a perfect score is impossible.
+    assert summary["pass_rate"] == 0.0
     assert 0.0 <= summary["brier_score"] <= 1.0
+    assert 0.0 <= summary["brier_status"] <= 1.0
     assert summary["per_category"]["stock_imbalance"]["count"] == 1
-    assert summary["scenario_details"][0]["id_f1"] == 1.0
+    assert summary["scenario_details"][0]["id_f1"] == 0.5
+    assert summary["hitl_expected_count"] == 1
+
+
+def test_stage1_eval_scores_single_pass_offline(monkeypatch):
+    monkeypatch.setenv("SUBQ_OFFLINE", "1")
+    result = eval_module.evaluate_single_pass(_dataset())
+    assert result["mode"] == "offline"
+    assert result["packet_estimated_tokens"] > 0
+    assert result["expected_scenarios"] == 1
+    assert 0.0 <= result["id_recall"] <= 1.0
+    assert 0.0 <= result["id_precision"] <= 1.0
+    assert isinstance(result["missing_expected_ids"], list)
+
+
+def test_seed_sweep_reports_variance():
+    sweep = eval_module.seed_sweep([42, 43], scenario_count=1, live=False)
+    assert sweep["seeds"] == [42, 43]
+    assert len(sweep["runs"]) == 2
+    assert sweep["pass_rate_mean"] == 0.0
+    assert sweep["pass_rate_std"] == 0.0
+    assert sweep["hitl_false_clear_total"] >= 0
+
+
+def test_action_proposal_metrics(monkeypatch):
+    def fake_investigation(**kwargs):
+        return {
+            "report": {
+                "status": "conflict_confirmed",
+                "summary": "action metrics",
+                "verified_cited_ids": ["ORD-1"],
+                "confidence": 0.9,
+            },
+            "steps_used": 1,
+            "usage": {},
+            "tool_results": [
+                {
+                    "tool": "propose_action",
+                    "result": {
+                        "proposal": {
+                            "proposal_id": "ACT-1",
+                            "action_type": "create_purchase_order",
+                            "sku": "RAW-1",
+                            "quantity": 2,
+                        }
+                    },
+                },
+                {
+                    "tool": "propose_action",
+                    "result": {
+                        "proposal": {
+                            "proposal_id": "ACT-1",
+                            "action_type": "bogus_action",
+                            "sku": "",
+                            "quantity": 0,
+                        }
+                    },
+                },
+            ],
+        }
+
+    monkeypatch.setattr(eval_module, "run_agent_investigation", fake_investigation)
+    summary = eval_module.evaluate_pipeline(_dataset(), live=True)
+    assert summary["action_proposals_total"] == 2
+    assert summary["action_proposals_invalid"] == 1
+    assert summary["action_proposals_duplicate"] == 1
 
 
 def test_sse_stream_terminates_for_completed_job(monkeypatch, tmp_path):
@@ -237,6 +325,19 @@ def test_evidence_endpoint_surfaces_conflicts(monkeypatch):
     assert payload["logs"]
 
 
+def test_evidence_endpoint_uses_dataset_snapshot(monkeypatch):
+    monkeypatch.setattr(investigations_route, "load_dataset_snapshot", lambda sha: _dataset())
+    client = TestClient(app_module.app)
+
+    response = client.get(f"/api/records/RAW-1?dataset_sha={'a' * 64}")
+    assert response.status_code == 200
+    assert response.json()["found"] is True
+
+    monkeypatch.setattr(investigations_route, "load_dataset_snapshot", lambda sha: None)
+    missing = client.get(f"/api/records/RAW-1?dataset_sha={'b' * 64}")
+    assert missing.status_code == 404
+
+
 def test_health_endpoint_reports_runtime_state():
     client = TestClient(app_module.app)
     response = client.get("/api/health")
@@ -257,6 +358,7 @@ def test_followup_links_parent_run(monkeypatch, tmp_path):
     }
     monkeypatch.setattr(investigations_route, "get_run_record", lambda run_id: parent)
     monkeypatch.setattr(investigations_route, "get_current_dataset", lambda: _dataset())
+    monkeypatch.setattr(investigations_route, "snapshot_dataset", lambda dataset: "test-sha")
     monkeypatch.setattr(
         investigations_route,
         "run_agent_investigation",

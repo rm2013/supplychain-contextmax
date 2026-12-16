@@ -1,12 +1,12 @@
 from __future__ import annotations
 
 import json
-from fastapi.testclient import TestClient
-import pytest
 
-app_module = pytest.importorskip("src.app")
-storage_module = pytest.importorskip("src.storage")
-investigations_route = pytest.importorskip("src.routes.investigations")
+from fastapi.testclient import TestClient
+
+import src.app as app_module
+import src.routes.investigations as investigations_route
+import src.storage as storage_module
 
 
 def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dataset):
@@ -19,10 +19,11 @@ def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dat
     monkeypatch.setattr(storage_module, "DATASET_PATH", dataset_file)
     monkeypatch.setattr(storage_module, "get_current_dataset", lambda: sample_dataset)
     monkeypatch.setattr(investigations_route, "get_current_dataset", lambda: sample_dataset)
+    monkeypatch.setattr(investigations_route, "snapshot_dataset", lambda dataset: "test-sha")
     monkeypatch.setattr(
         investigations_route,
         "run_agent_investigation",
-        lambda dataset, agent_tools_module, target_query, context_hint="", max_steps=5: {
+        lambda dataset, agent_tools_module, target_query, context_hint="", max_steps=5, deadline_seconds=None: {
             "engine": "langgraph",
             "steps_used": 1,
             "max_steps": max_steps,
@@ -74,3 +75,34 @@ def test_dataset_investigate_and_feedback_flow(monkeypatch, tmp_path, sample_dat
     )
     assert fb_resp.status_code == 200
     assert fb_resp.json()["feedback_id"].startswith("FB-")
+
+
+def test_token_auth_middleware(monkeypatch):
+    monkeypatch.setenv("CONSOLE_API_TOKEN", "secret-token")
+    client = TestClient(app_module.app)
+
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/jobs").status_code == 401
+    authorized = client.get("/api/jobs", headers={"X-API-Token": "secret-token"})
+    assert authorized.status_code == 200
+    assert authorized.headers["X-Request-ID"]
+    assert authorized.headers["X-Content-Type-Options"] == "nosniff"
+
+
+def test_body_size_limit_middleware(monkeypatch):
+    monkeypatch.setenv("CONSOLE_MAX_BODY_BYTES", "10")
+    client = TestClient(app_module.app)
+    response = client.post(
+        "/api/feedback",
+        content=b'{"run_id": "RUN-X"}',
+        headers={"Content-Type": "application/json"},
+    )
+    assert response.status_code == 413
+
+
+def test_metrics_endpoint_reports_requests():
+    client = TestClient(app_module.app)
+    client.get("/api/health")
+    payload = client.get("/api/metrics").json()
+    assert payload["metrics"]["requests_total"] >= 1
+    assert "token_configured" in payload["security"]

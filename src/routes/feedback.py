@@ -1,12 +1,13 @@
 from __future__ import annotations
 
 import time
+import uuid
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
-from src.storage import append_feedback_record
+from src.storage import append_feedback_record, get_feedback_records, get_run_record
 
 router = APIRouter(tags=["feedback"])
 
@@ -23,8 +24,10 @@ class FeedbackRequest(BaseModel):
 
 @router.post("/api/feedback")
 def api_submit_feedback(fb: FeedbackRequest):
+    if not get_run_record(fb.run_id):
+        raise HTTPException(status_code=404, detail=f"Run '{fb.run_id}' not found.")
     record = {
-        "feedback_id": f"FB-{int(time.time() * 1000)}",
+        "feedback_id": f"FB-{int(time.time() * 1000)}-{uuid.uuid4().hex[:4]}",
         "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
         "run_id": fb.run_id,
         "scenario_id": fb.scenario_id,
@@ -40,3 +43,9 @@ def api_submit_feedback(fb: FeedbackRequest):
         "message": "HITL operator feedback saved.",
         "feedback_id": record["feedback_id"],
     }
+
+
+@router.get("/api/feedback")
+def api_list_feedback(run_id: str | None = None, limit: int = 50):
+    bounded = max(1, min(int(limit), 200))
+    return {"feedback": get_feedback_records(run_id=run_id, limit=bounded)}

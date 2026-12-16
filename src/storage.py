@@ -4,12 +4,15 @@ import hashlib
 import inspect
 import json
 import os
+import re
 import threading
 import time
+import uuid
+from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, is_dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from src.schemas import OperationsDataset
 
@@ -29,6 +32,8 @@ DATA_DIR = PROJECT_ROOT / "data"
 RUNS_STORE_PATH = DATA_DIR / "runs_store.json"
 JOBS_STORE_PATH = DATA_DIR / "jobs_store.json"
 DATASET_PATH = DATA_DIR / "synthetic_dataset.json"
+DATASET_SNAPSHOT_DIR = DATA_DIR / "dataset_snapshots"
+DATASET_SNAPSHOT_LIMIT = 3
 ACTIONS_STORE_PATH = DATA_DIR / "actions_store.json"
 EVAL_HISTORY_PATH = DATA_DIR / "eval_history.json"
 EVAL_REPORT_PATH = DATA_DIR / "eval_report.json"
@@ -44,14 +49,45 @@ JOBS_LOCK = threading.Lock()
 RUNS_LOCK = threading.Lock()
 ACTIONS_LOCK = threading.Lock()
 EVAL_LOCK = threading.Lock()
+DATASET_LOCK = threading.Lock()
+QUARANTINE_LOCK = threading.Lock()
 
 
 def _write_text_atomic(path: Path, text: str) -> None:
     """Writes via a temp file + rename so readers never observe partial JSON."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp_path = path.with_name(f".{path.name}.tmp")
-    tmp_path.write_text(text, encoding="utf-8")
-    os.replace(tmp_path, path)
+    # A per-writer temp name prevents concurrent writers from clobbering each
+    # other's temp file before the atomic rename.
+    tmp_path = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp_path.write_text(text, encoding="utf-8")
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def _quarantine_corrupt(path: Path) -> None:
+    """Preserves a corrupt store instead of silently overwriting it later.
+
+    The file is re-read under a dedicated lock: another process may have
+    rewritten it with valid JSON between the failed read and this call, in
+    which case quarantining would destroy good data.
+    """
+    if not path.exists():
+        return
+    with _store_lock(QUARANTINE_LOCK, path.with_name(f".{path.name}.quarantine")):
+        try:
+            if not path.exists():
+                return
+            try:
+                json.loads(path.read_text(encoding="utf-8"))
+            except Exception:  # noqa: BLE001 - still corrupt, so quarantine it
+                os.replace(path, path.with_name(f"{path.name}.corrupt"))
+        except OSError:
+            pass
 
 
 @contextmanager
@@ -153,7 +189,7 @@ def load_runs_store() -> dict[str, Any]:
             parsed = json.loads(RUNS_STORE_PATH.read_text(encoding="utf-8"))
             return normalize_runs_store(parsed)
         except Exception:
-            pass
+            _quarantine_corrupt(RUNS_STORE_PATH)
     return {"runs": [], "feedback_records": []}
 
 
@@ -178,6 +214,47 @@ def append_feedback_record(record: dict[str, Any]) -> None:
         save_runs_store(store)
 
 
+def get_feedback_records(run_id: str | None = None, limit: int = 50) -> list[dict[str, Any]]:
+    """Returns newest-first operator feedback, optionally for one run."""
+    records = list(load_runs_store().get("feedback_records", []))
+    if run_id is not None:
+        records = [r for r in records if str(r.get("run_id")) == str(run_id)]
+    records.reverse()
+    return records[:limit] if limit is not None else records
+
+
+def list_run_summaries(limit: int = 20, offset: int = 0) -> tuple[list[dict[str, Any]], int]:
+    """Returns compact run summaries (newest first) plus the total run count."""
+    store = load_runs_store()
+    runs = list(store.get("runs", []))
+    feedback_counts: dict[str, int] = {}
+    for feedback in store.get("feedback_records", []):
+        key = str(feedback.get("run_id"))
+        feedback_counts[key] = feedback_counts.get(key, 0) + 1
+
+    ordered = sorted(runs, key=lambda r: str(r.get("timestamp") or ""), reverse=True)
+    page = ordered[offset : offset + limit] if limit else ordered[offset:]
+    summaries = []
+    for run in page:
+        investigation = run.get("investigation") or {}
+        report = investigation.get("report") or {}
+        summaries.append(
+            {
+                "run_id": run.get("run_id"),
+                "timestamp": run.get("timestamp"),
+                "scenario_id": run.get("scenario_id"),
+                "parent_run_id": run.get("parent_run_id"),
+                "hitl_required": bool(run.get("hitl_required")),
+                "hitl_reason": run.get("hitl_reason"),
+                "confidence": run.get("confidence"),
+                "status": report.get("status"),
+                "summary": str(report.get("summary") or "")[:300],
+                "feedback_count": feedback_counts.get(str(run.get("run_id")), 0),
+            }
+        )
+    return summaries, len(runs)
+
+
 def load_jobs_store() -> dict[str, Any]:
     if JOBS_STORE_PATH.exists():
         try:
@@ -185,7 +262,7 @@ def load_jobs_store() -> dict[str, Any]:
             if isinstance(parsed, dict) and isinstance(parsed.get("jobs"), list):
                 return parsed
         except Exception:
-            pass
+            _quarantine_corrupt(JOBS_STORE_PATH)
     return {"jobs": []}
 
 
@@ -207,6 +284,24 @@ def upsert_job(job_obj: dict[str, Any]) -> None:
         save_jobs_store(store)
 
 
+def patch_job(job_id: str, patch: dict[str, Any]) -> dict[str, Any] | None:
+    """Atomically merges fields into a job record under the store lock."""
+    with _store_lock(JOBS_LOCK, JOBS_STORE_PATH):
+        store = load_jobs_store()
+        for idx, job in enumerate(store.get("jobs", [])):
+            if job.get("job_id") != job_id:
+                continue
+            updated = {
+                **job,
+                **patch,
+                "updated_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+            }
+            store["jobs"][idx] = updated
+            save_jobs_store(store)
+            return updated
+    return None
+
+
 def get_job(job_id: str) -> dict[str, Any] | None:
     store = load_jobs_store()
     for job in store.get("jobs", []):
@@ -221,15 +316,36 @@ def list_jobs() -> list[dict[str, Any]]:
     return jobs
 
 
-def reconcile_interrupted_jobs() -> int:
-    """Marks jobs left 'running' by a previous process as failed after restart."""
+def reconcile_interrupted_jobs(lease_seconds: float | None = None) -> int:
+    """Marks only running jobs whose lease expired as failed after restart.
+
+    Jobs owned by another worker keep a fresh heartbeat, so starting a second
+    worker no longer kills its siblings' in-flight jobs. Legacy records without
+    a heartbeat are treated as stale.
+    """
+    if lease_seconds is None:
+        try:
+            lease_seconds = float(os.environ.get("CONSOLE_JOB_LEASE_SECONDS", "900"))
+        except (TypeError, ValueError):
+            lease_seconds = 900.0
+    now = time.time()
+
     with _store_lock(JOBS_LOCK, JOBS_STORE_PATH):
         store = load_jobs_store()
-        stale = [
-            job
-            for job in store.get("jobs", [])
-            if job.get("status") == "running"
-        ]
+        stale = []
+        for job in store.get("jobs", []):
+            if job.get("status") != "running":
+                continue
+            heartbeat = job.get("heartbeat_at")
+            if heartbeat is None:
+                stale.append(job)
+                continue
+            try:
+                expired = now - float(heartbeat) > lease_seconds
+            except (TypeError, ValueError):
+                expired = True
+            if expired:
+                stale.append(job)
         if not stale:
             return 0
         for job in stale:
@@ -237,21 +353,129 @@ def reconcile_interrupted_jobs() -> int:
             job["phase"] = "interrupted"
             job["error"] = "Server restarted before the background job finished."
             job["progress_note"] = "Background job was interrupted by a server restart."
+            job["completed_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
         save_jobs_store(store)
         return len(stale)
 
 
 def write_dataset(ds: OperationsDataset) -> None:
-    _write_text_atomic(DATASET_PATH, ds.model_dump_json(indent=2))
+    with _store_lock(DATASET_LOCK, DATASET_PATH):
+        _write_text_atomic(DATASET_PATH, ds.model_dump_json(indent=2))
 
 
 def get_current_dataset() -> OperationsDataset:
-    if DATASET_PATH.exists():
-        return OperationsDataset.model_validate_json(DATASET_PATH.read_text(encoding="utf-8"))
+    # Serialize generate-on-first-use so concurrent requests cannot produce
+    # duplicate datasets or race on the file.
+    with _store_lock(DATASET_LOCK, DATASET_PATH):
+        if DATASET_PATH.exists():
+            try:
+                return OperationsDataset.model_validate_json(
+                    DATASET_PATH.read_text(encoding="utf-8")
+                )
+            except Exception as exc:  # noqa: BLE001
+                raise RuntimeError(
+                    f"Dataset file {DATASET_PATH} is unreadable ({type(exc).__name__}: {exc}). "
+                    "Regenerate it or restore a backup."
+                ) from exc
 
-    ds = call_generate_dataset(seed=42, extra_logs=400, scenario_count=4)
-    write_dataset(ds)
-    return ds
+        ds = call_generate_dataset(seed=42, extra_logs=400, scenario_count=4)
+        _write_text_atomic(DATASET_PATH, ds.model_dump_json(indent=2))
+        return ds
+
+
+_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def snapshot_dataset(dataset: OperationsDataset) -> str:
+    """Persists a bounded, content-addressed dataset copy so old runs stay auditable."""
+    sha = dataset_sha256(dataset)
+    target = DATASET_SNAPSHOT_DIR / f"{sha}.json"
+    if target.exists():
+        return sha
+    with _store_lock(DATASET_LOCK, DATASET_SNAPSHOT_DIR / ".snapshots"):
+        if not target.exists():
+            _write_text_atomic(target, dataset.model_dump_json(indent=2))
+        _prune_dataset_snapshots()
+    return sha
+
+
+def _prune_dataset_snapshots() -> None:
+    try:
+        files = sorted(
+            DATASET_SNAPSHOT_DIR.glob("*.json"),
+            key=lambda path: path.stat().st_mtime,
+            reverse=True,
+        )
+    except OSError:
+        return
+    for stale in files[DATASET_SNAPSHOT_LIMIT:]:
+        try:
+            stale.unlink()
+        except OSError:
+            pass
+
+
+def load_dataset_snapshot(sha: str) -> OperationsDataset | None:
+    """Loads a previously snapshotted dataset by SHA-256, or None if unavailable."""
+    if not sha or not _SHA256_RE.match(str(sha)):
+        return None
+    path = DATASET_SNAPSHOT_DIR / f"{sha}.json"
+    if not path.exists():
+        return None
+    try:
+        return OperationsDataset.model_validate_json(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001 - unreadable snapshot degrades to "not found"
+        return None
+
+
+_SUMMARY_CACHE: dict[str, tuple[tuple[int, int], dict[str, int]]] = {}
+_SUMMARY_LOCK = threading.Lock()
+
+
+def _cached_summary(path: Path, summarize) -> dict[str, int]:
+    """Parses a JSON store once per file version to keep /api/health cheap."""
+    try:
+        stat = path.stat()
+        signature = (stat.st_mtime_ns, stat.st_size)
+    except OSError:
+        return summarize({})
+
+    key = str(path)
+    with _SUMMARY_LOCK:
+        cached = _SUMMARY_CACHE.get(key)
+        if cached and cached[0] == signature:
+            return dict(cached[1])
+
+    try:
+        parsed = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:  # noqa: BLE001
+        _quarantine_corrupt(path)
+        parsed = {}
+    summary = summarize(parsed if isinstance(parsed, dict) else {})
+    with _SUMMARY_LOCK:
+        _SUMMARY_CACHE[key] = (signature, summary)
+    return dict(summary)
+
+
+def job_store_summary() -> dict[str, int]:
+    def summarize(data: dict[str, Any]) -> dict[str, int]:
+        jobs = [j for j in (data.get("jobs") or []) if isinstance(j, dict)]
+        return {
+            "total": len(jobs),
+            "running": sum(1 for j in jobs if j.get("status") == "running"),
+        }
+
+    return _cached_summary(JOBS_STORE_PATH, summarize)
+
+
+def run_store_summary() -> dict[str, int]:
+    def summarize(data: dict[str, Any]) -> dict[str, int]:
+        return {
+            "total": len(data.get("runs") or []),
+            "feedback": len(data.get("feedback_records") or []),
+        }
+
+    return _cached_summary(RUNS_STORE_PATH, summarize)
 
 
 def estimate_packet_tokens(ds: OperationsDataset) -> int:
@@ -303,7 +527,7 @@ def _load_json_file(path: Path, default: dict[str, Any]) -> dict[str, Any]:
             if isinstance(parsed, dict):
                 return parsed
         except Exception:  # noqa: BLE001 - corrupt store falls back to default
-            pass
+            _quarantine_corrupt(path)
     return dict(default)
 
 
@@ -340,10 +564,18 @@ def get_action(proposal_id: str) -> dict[str, Any] | None:
     return None
 
 
+_ACTION_TRANSITIONS: dict[str, set[str]] = {
+    "pending_approval": {"approved", "rejected"},
+    "approved": set(),
+    "rejected": set(),
+}
+
+
 def update_action_status(
     proposal_id: str,
     status: str,
     approved_by: str | None = None,
+    note: str | None = None,
 ) -> dict[str, Any] | None:
     if status not in {"approved", "rejected"}:
         raise ValueError(f"Unsupported action status '{status}'.")
@@ -352,11 +584,19 @@ def update_action_status(
         for idx, action in enumerate(store.get("actions", [])):
             if action.get("proposal_id") != proposal_id:
                 continue
+            current = str(action.get("status") or "pending_approval")
+            if status not in _ACTION_TRANSITIONS.get(current, set()):
+                raise ValueError(
+                    f"Cannot transition action '{proposal_id}' from '{current}' to '{status}'."
+                )
+            decided_at = _now_string()
             updated = {
                 **action,
                 "status": status,
                 "approved_by": approved_by,
-                "approved_at": _now_string(),
+                "approved_at": decided_at,
+                "decided_at": decided_at,
+                "decision_note": note,
             }
             store["actions"][idx] = updated
             save_actions_store(store)

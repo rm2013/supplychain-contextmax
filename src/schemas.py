@@ -1,7 +1,36 @@
 from __future__ import annotations
 
+from datetime import date, datetime
 from typing import Any, Literal
-from pydantic import BaseModel, Field
+
+from pydantic import BaseModel, Field, field_validator
+
+
+def _validate_iso_date(value: str | None) -> str | None:
+    """Dates are compared lexicographically downstream, so they must be ISO."""
+    if value is None or str(value).strip() == "":
+        return value
+    try:
+        date.fromisoformat(str(value))
+    except ValueError as exc:
+        raise ValueError(f"expected an ISO date (YYYY-MM-DD), got {value!r}") from exc
+    return value
+
+
+def _validate_iso_timestamp(value: str | None) -> str | None:
+    if value is None or str(value).strip() == "":
+        return value
+    text = str(value)
+    try:
+        if "T" in text or " " in text:
+            datetime.fromisoformat(text.replace("Z", "+00:00"))
+        else:
+            date.fromisoformat(text)
+    except ValueError as exc:
+        raise ValueError(
+            f"expected an ISO date or timestamp (YYYY-MM-DD[THH:MM:SSZ]), got {value!r}"
+        ) from exc
+    return value
 
 
 class BomComponent(BaseModel):
@@ -31,6 +60,8 @@ class InventoryBalance(BaseModel):
     inbound_qty: float
     expiry_or_review_date: str | None = None
 
+    _check_expiry = field_validator("expiry_or_review_date")(_validate_iso_date)
+
 
 class OrderRecord(BaseModel):
     order_id: str
@@ -46,6 +77,8 @@ class OrderRecord(BaseModel):
     quantity: float
     due_or_eta_date: str
     notes: str
+
+    _check_due_date = field_validator("due_or_eta_date")(_validate_iso_date)
 
 
 class SupplierQualityLog(BaseModel):
@@ -64,6 +97,8 @@ class SupplierQualityLog(BaseModel):
     supplier_email_thread: str | None = None
     ocr_extracted_cert: str | None = None
 
+    _check_recorded_at = field_validator("recorded_at")(_validate_iso_timestamp)
+
 
 class OperationsDataset(BaseModel):
     scenario_id: str
@@ -73,6 +108,8 @@ class OperationsDataset(BaseModel):
     orders: list[OrderRecord]
     logs: list[SupplierQualityLog]
     injected_scenarios: list[dict[str, Any]] = Field(default_factory=list)
+
+    _check_as_of_date = field_validator("as_of_date")(_validate_iso_date)
 
 
 class Finding(BaseModel):
@@ -112,6 +149,9 @@ class AgentInvestigationReport(BaseModel):
     recommended_plan: list[str] = Field(default_factory=list)
     remaining_gaps: list[str] = Field(default_factory=list)
     verified_cited_ids: list[str] = Field(default_factory=list)
+    # IDs actually returned by tools; recorded by the harness, never a
+    # substitute for the model's own verified citations.
+    observed_ids: list[str] = Field(default_factory=list)
     confidence: float = Field(default=0.5, ge=0.0, le=1.0)
 
 

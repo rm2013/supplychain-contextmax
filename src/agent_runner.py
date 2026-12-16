@@ -1,8 +1,10 @@
 from __future__ import annotations
 
 import json
+import os
 import re
-from typing import Any, Dict, List, Optional, TypedDict
+import time
+from typing import Any, TypedDict
 
 import httpx
 from langgraph.graph import END, StateGraph
@@ -19,15 +21,15 @@ class InvestigationState(TypedDict):
     context_hint: str
     max_steps: int
     steps_used: int
-    messages: List[Dict[str, Any]]
-    tool_trace: List[Dict[str, Any]]
-    tool_results: List[Dict[str, Any]]
-    observed_ids: List[str]
-    usage: Dict[str, int]
-    final_report: Optional[Dict[str, Any]]
+    messages: list[dict[str, Any]]
+    tool_trace: list[dict[str, Any]]
+    tool_results: list[dict[str, Any]]
+    observed_ids: list[str]
+    usage: dict[str, int]
+    final_report: dict[str, Any] | None
 
 
-TOOLS_SCHEMA: List[Dict[str, Any]] = [
+TOOLS_SCHEMA: list[dict[str, Any]] = [
     {
         "type": "function",
         "function": {
@@ -36,7 +38,10 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "record_id": {"type": "string", "description": "Exact record, SKU, order, or log ID."},
+                    "record_id": {
+                        "type": "string",
+                        "description": "Exact record, SKU, order, or log ID.",
+                    },
                 },
                 "required": ["record_id"],
             },
@@ -66,7 +71,10 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                 "properties": {
                     "query": {"type": "string", "description": "Search keyword or identifier."},
                     "sku": {"type": "string", "description": "Optional SKU filter."},
-                    "supplier_id": {"type": "string", "description": "Optional supplier ID filter."},
+                    "supplier_id": {
+                        "type": "string",
+                        "description": "Optional supplier ID filter.",
+                    },
                     "after_date": {"type": "string", "description": "Optional ISO date filter."},
                 },
                 "required": ["query"],
@@ -81,7 +89,10 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "sku": {"type": "string", "description": "Optional SKU to focus deterministic checks on."},
+                    "sku": {
+                        "type": "string",
+                        "description": "Optional SKU to focus deterministic checks on.",
+                    },
                 },
                 "required": [],
             },
@@ -103,8 +114,14 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
                         "enum": ["create_purchase_order", "expedite_shipment", "transfer_stock"],
                     },
                     "sku": {"type": "string", "description": "SKU the action targets."},
-                    "quantity": {"type": "number", "description": "Units to order, expedite, or transfer."},
-                    "rationale": {"type": "string", "description": "Why the action is recommended."},
+                    "quantity": {
+                        "type": "number",
+                        "description": "Units to order, expedite, or transfer.",
+                    },
+                    "rationale": {
+                        "type": "string",
+                        "description": "Why the action is recommended.",
+                    },
                 },
                 "required": ["action_type", "sku", "quantity"],
             },
@@ -113,9 +130,17 @@ TOOLS_SCHEMA: List[Dict[str, Any]] = [
 ]
 
 ALLOWED_TOOL_NAMES = {item["function"]["name"] for item in TOOLS_SCHEMA}
+MAX_TOOL_MESSAGE_CHARS = 4000
 
 
-def call_chat_completions(messages: List[Dict[str, Any]], use_tools: bool = True) -> Dict[str, Any]:
+def _env_int(name: str, default: int) -> int:
+    try:
+        return int(os.environ.get(name, default))
+    except (TypeError, ValueError):
+        return default
+
+
+def call_chat_completions(messages: list[dict[str, Any]], use_tools: bool = True) -> dict[str, Any]:
     if is_offline():
         from src.offline_backend import offline_chat_completions
 
@@ -125,7 +150,7 @@ def call_chat_completions(messages: List[Dict[str, Any]], use_tools: bool = True
     base_url = resolve_base_url()
     model_name = resolve_model()
 
-    payload: Dict[str, Any] = {
+    payload: dict[str, Any] = {
         "model": model_name,
         "messages": messages,
         "temperature": 1,
@@ -140,14 +165,36 @@ def call_chat_completions(messages: List[Dict[str, Any]], use_tools: bool = True
         "Content-Type": "application/json",
     }
 
-    with httpx.Client(timeout=180.0) as client:
-        resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
-        if resp.status_code >= 400:
-            raise RuntimeError(f"SubQ API {resp.status_code}: {resp.text}")
-        return resp.json()
+    retries = max(0, _env_int("SUBQ_HTTP_RETRIES", 2))
+    with httpx.Client(timeout=httpx.Timeout(180.0, connect=10.0)) as client:
+        for attempt in range(retries + 1):
+            try:
+                resp = client.post(f"{base_url}/chat/completions", headers=headers, json=payload)
+            except httpx.TransportError as exc:
+                if attempt >= retries:
+                    raise RuntimeError(f"SubQ API transport error: {exc}") from exc
+                time.sleep(min(8.0, 0.5 * (2**attempt)))
+                continue
+
+            if resp.status_code == 429 or resp.status_code >= 500:
+                if attempt < retries:
+                    retry_after = _safe_retry_after(resp)
+                    time.sleep(min(8.0, retry_after or (0.5 * (2**attempt))))
+                    continue
+            if resp.status_code >= 400:
+                raise RuntimeError(f"SubQ API {resp.status_code}: {resp.text}")
+            return resp.json()
+    raise RuntimeError("SubQ API request exhausted retries without a response.")
 
 
-def _extract_json_block(text: str) -> Dict[str, Any]:
+def _safe_retry_after(resp: Any) -> float:
+    try:
+        return max(0.0, float(resp.headers.get("Retry-After", 0) or 0))
+    except (AttributeError, TypeError, ValueError):
+        return 0.0
+
+
+def _extract_json_block(text: str) -> dict[str, Any]:
     cleaned = (text or "").strip()
     if not cleaned:
         raise ValueError("Empty response content")
@@ -215,7 +262,7 @@ def _collect_valid_dataset_ids(dataset: Any) -> set[str]:
     return ids
 
 
-def _extract_ids_from_obj(obj: Any, valid_ids: set[str], out: List[str]) -> None:
+def _extract_ids_from_obj(obj: Any, valid_ids: set[str], out: list[str]) -> None:
     seen = set(out)
     if isinstance(obj, str):
         for token in re.findall(r"[A-Za-z0-9_-]{3,}", obj):
@@ -236,9 +283,17 @@ def run_agent_investigation(
     target_query: str,
     context_hint: str = "",
     max_steps: int = 5,
-) -> Dict[str, Any]:
+    deadline_seconds: float | None = None,
+) -> dict[str, Any]:
     """Runs a bounded LangGraph verification loop over read-only dataset tools."""
     effective_max_steps = max(1, int(max_steps))
+    deadline_at = (
+        time.monotonic() + float(deadline_seconds) if deadline_seconds is not None else None
+    )
+
+    def _deadline_exceeded() -> bool:
+        return deadline_at is not None and time.monotonic() >= deadline_at
+
     valid_ids = _collect_valid_dataset_ids(dataset)
 
     system_prompt = (
@@ -254,17 +309,17 @@ def run_agent_investigation(
     if context_hint:
         user_prompt += f"\nContext Hint: {context_hint}"
 
-    initial_messages: List[Dict[str, Any]] = [
+    initial_messages: list[dict[str, Any]] = [
         {"role": "system", "content": system_prompt},
         {"role": "user", "content": user_prompt},
     ]
 
-    def agent_step(state: InvestigationState) -> Dict[str, Any]:
-        if state["steps_used"] >= state["max_steps"]:
+    def agent_step(state: InvestigationState) -> dict[str, Any]:
+        if state["steps_used"] >= state["max_steps"] or _deadline_exceeded():
             return {}
         data = call_chat_completions(state["messages"], use_tools=True)
-        msg = ((data.get("choices") or [{}])[0].get("message") or {})
-        assistant_msg: Dict[str, Any] = {
+        msg = (data.get("choices") or [{}])[0].get("message") or {}
+        assistant_msg: dict[str, Any] = {
             "role": "assistant",
             "content": msg.get("content") or "",
         }
@@ -282,7 +337,7 @@ def run_agent_investigation(
 
         return {"messages": [*state["messages"], assistant_msg], "usage": usage}
 
-    def run_tools(state: InvestigationState) -> Dict[str, Any]:
+    def run_tools(state: InvestigationState) -> dict[str, Any]:
         last_msg = state["messages"][-1] if state["messages"] else {}
         tool_calls = last_msg.get("tool_calls") or []
         if not tool_calls or state["steps_used"] >= state["max_steps"]:
@@ -295,21 +350,30 @@ def run_agent_investigation(
         steps = state["steps_used"]
 
         for idx, tc in enumerate(tool_calls):
-            if steps >= state["max_steps"]:
-                break
-            steps += 1
             call_id = tc.get("id") or f"call_{steps}_{idx}"
+            if steps >= state["max_steps"] or _deadline_exceeded():
+                # Every tool_call must get a tool response, otherwise the
+                # synthesis request is rejected as malformed history.
+                new_messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": call_id,
+                        "content": json.dumps(
+                            {"error": "skipped: step budget or deadline exhausted"}
+                        ),
+                    }
+                )
+                continue
+            steps += 1
             fn_block = tc.get("function") or {}
             tool_name = (fn_block.get("name") or tc.get("name") or "").strip()
             raw_args = (
-                fn_block.get("arguments")
-                if "arguments" in fn_block
-                else tc.get("arguments", "{}")
+                fn_block.get("arguments") if "arguments" in fn_block else tc.get("arguments", "{}")
             )
             parsed_args: Any = raw_args
 
             if not tool_name:
-                result_obj: Dict[str, Any] = {
+                result_obj: dict[str, Any] = {
                     "error": "Model returned an empty tool name",
                     "available_tools": sorted(ALLOWED_TOOL_NAMES),
                 }
@@ -331,7 +395,6 @@ def run_agent_investigation(
 
                     tool_fn = getattr(agent_tools_module, tool_name)
                     result_obj = tool_fn(dataset, **parsed_args)
-                    _extract_ids_from_obj(parsed_args, valid_ids, observed)
                     _extract_ids_from_obj(result_obj, valid_ids, observed)
                 except Exception as exc:  # noqa: BLE001
                     result_obj = {"error": f"{type(exc).__name__}: {exc}"}
@@ -357,7 +420,12 @@ def run_agent_investigation(
                 }
             )
 
-            tool_content = serialized[:4000]
+            tool_content = serialized
+            if len(serialized) > MAX_TOOL_MESSAGE_CHARS:
+                tool_content = (
+                    serialized[:MAX_TOOL_MESSAGE_CHARS]
+                    + f"\n[TRUNCATED: {MAX_TOOL_MESSAGE_CHARS} of {len(serialized)} chars shown]"
+                )
             if injection_matches:
                 patterns = ", ".join(sorted({m["pattern"] for m in injection_matches}))
                 tool_content = (
@@ -381,14 +449,30 @@ def run_agent_investigation(
         }
 
     def route_after_agent(state: InvestigationState) -> str:
-        if state["steps_used"] >= state["max_steps"]:
+        if state["steps_used"] >= state["max_steps"] or _deadline_exceeded():
             return "finalize_report"
         last_msg = state["messages"][-1] if state["messages"] else {}
         if last_msg.get("tool_calls"):
             return "run_tools"
         return "finalize_report"
 
-    def finalize_report(state: InvestigationState) -> Dict[str, Any]:
+    def finalize_report(state: InvestigationState) -> dict[str, Any]:
+        if _deadline_exceeded():
+            report = AgentInvestigationReport(
+                status="insufficient_data",
+                summary="Investigation stopped: wall-clock deadline exceeded before synthesis.",
+                findings_check="Deadline exceeded; review the tool trace.",
+                recommended_plan=["Inspect the tool trace and continue manually if needed."],
+                remaining_gaps=[
+                    state["target_query"],
+                    "Wall-clock investigation deadline exceeded.",
+                ],
+                verified_cited_ids=[],
+                observed_ids=list(dict.fromkeys(state["observed_ids"]))[:8],
+                confidence=0.0,
+            )
+            return {"final_report": report.model_dump()}
+
         synth_messages = [
             *state["messages"],
             {
@@ -417,7 +501,9 @@ def run_agent_investigation(
 
         try:
             data = call_chat_completions(synth_messages, use_tools=False)
-            raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get("content") or ""
+            raw_content = ((data.get("choices") or [{}])[0].get("message") or {}).get(
+                "content"
+            ) or ""
             parsed = _extract_json_block(raw_content)
             if isinstance(parsed.get("confidence"), (int, float)):
                 parsed["confidence"] = max(0.0, min(1.0, float(parsed["confidence"])))
@@ -425,19 +511,28 @@ def run_agent_investigation(
         except Exception:  # noqa: BLE001
             report = AgentInvestigationReport(
                 status="insufficient_data",
-                summary=(raw_content[:500] if raw_content else "Investigation completed with unparsed response."),
+                summary=(
+                    raw_content[:500]
+                    if raw_content
+                    else "Investigation completed with unparsed response."
+                ),
                 findings_check="Could not parse structured JSON cleanly; review tool trace.",
                 recommended_plan=["Inspect raw tool trace and verify missing records manually."],
                 remaining_gaps=[state["target_query"]],
                 verified_cited_ids=[],
             )
 
-        grounded_ids = [
-            cid for cid in dict.fromkeys(report.verified_cited_ids) if cid in valid_ids
-        ]
-        if not grounded_ids and state["observed_ids"]:
-            grounded_ids = list(dict.fromkeys(state["observed_ids"]))[:8]
+        grounded_ids = [cid for cid in dict.fromkeys(report.verified_cited_ids) if cid in valid_ids]
         report.verified_cited_ids = grounded_ids
+        report.observed_ids = list(dict.fromkeys(state["observed_ids"]))[:8]
+
+        # A "verified" claim without grounded citations is not verification.
+        if report.status == "verified" and not grounded_ids:
+            report.status = "insufficient_data"
+            report.confidence = min(report.confidence, 0.4)
+            gap = "No grounded record IDs supported the verification claim."
+            if gap not in report.remaining_gaps:
+                report.remaining_gaps.append(gap)
 
         return {"final_report": report.model_dump()}
 

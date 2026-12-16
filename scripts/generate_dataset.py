@@ -1,11 +1,9 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import random
 from pathlib import Path
-from typing import Any
 
 from src.schemas import (
     BomComponent,
@@ -25,9 +23,12 @@ def _estimate_dataset_tokens(ds: OperationsDataset) -> int:
     return max(1, total_chars // 4)
 
 
-def _build_base_dataset(seed: int = 42, scenario_count: int = 4) -> OperationsDataset:
+def _build_base_dataset(
+    seed: int = 42,
+    scenario_count: int = 4,
+    as_of_date: str = "2026-12-12",
+) -> OperationsDataset:
     rng = random.Random(seed)
-    as_of_date = "2026-12-12"
     scenario_id = f"SCN-SEED-{seed}"
 
     items = [
@@ -195,7 +196,13 @@ def _build_base_dataset(seed: int = 42, scenario_count: int = 4) -> OperationsDa
             "id": "SCEN-1-BOM-CASCADE",
             "expected_category": "bom_cascade",
             "expected_status": "conflict_confirmed",
-            "expected_ids": ["ORD-CUST-9001", "ORD-WO-7001", "RAW-WIRE-99", "BAL-003", "LOG-WIRE-001"],
+            "expected_ids": [
+                "ORD-CUST-9001",
+                "ORD-WO-7001",
+                "RAW-WIRE-99",
+                "BAL-003",
+                "LOG-WIRE-001",
+            ],
         },
         {
             "id": "SCEN-2-RFQ-SPEC-CONFLICT",
@@ -236,14 +243,29 @@ def _build_base_dataset(seed: int = 42, scenario_count: int = 4) -> OperationsDa
         balances=balances,
         orders=orders,
         logs=logs,
-        injected_scenarios=injected_scenarios[: max(1, scenario_count)],
+        injected_scenarios=injected_scenarios[: max(0, scenario_count)],
     )
 
 
-def _make_filler_log(idx: int, rng: random.Random, is_tail_needle: bool = False) -> SupplierQualityLog:
-    skus = ["FG-PUMP-PRO", "RAW-WIRE-99", "RAW-SEAL-09", "RAW-SEAL-11", "SUB-MOTOR-10", "RAW-GASKET-04"]
+def _make_filler_log(
+    idx: int, rng: random.Random, is_tail_needle: bool = False
+) -> SupplierQualityLog:
+    skus = [
+        "FG-PUMP-PRO",
+        "RAW-WIRE-99",
+        "RAW-SEAL-09",
+        "RAW-SEAL-11",
+        "SUB-MOTOR-10",
+        "RAW-GASKET-04",
+    ]
     suppliers = ["SUP-WIRE-01", "SUP-SEAL-02", "SUP-SEAL-04", "SUP-LOG-09", "SUP-QA-03"]
-    log_types = ["lead_time_update", "inspection_result", "compliance_check", "incident_note", "rfq_quote"]
+    log_types = [
+        "lead_time_update",
+        "inspection_result",
+        "compliance_check",
+        "incident_note",
+        "rfq_quote",
+    ]
 
     sku = "FG-PUMP-PRO" if is_tail_needle else rng.choice(skus)
     supplier_id = "SUP-LOG-09" if is_tail_needle else rng.choice(suppliers)
@@ -285,18 +307,27 @@ def generate_synthetic_dataset(
     scenario_count: int = 4,
     target_input_tokens: int | None = None,
     output_path: str | Path | None = "data/synthetic_dataset.json",
+    as_of_date: str | None = None,
 ) -> OperationsDataset:
-    ds = _build_base_dataset(seed=seed, scenario_count=max(scenario_count, 5 if target_input_tokens else scenario_count))
+    ds = _build_base_dataset(
+        seed=seed,
+        scenario_count=scenario_count,
+        as_of_date=as_of_date or "2026-12-12",
+    )
     rng = random.Random(seed + 1000)
 
     if target_input_tokens is not None and target_input_tokens > 0:
         # Target ~88% of target_input_tokens across dataset JSON/packet so serialized
         # size and packet size stay close to the requested token budget without overshooting.
         desired_chars = int(target_input_tokens * 4 * 0.88)
-        current_chars = sum(len(x.model_dump_json()) for x in (*ds.items, *ds.balances, *ds.orders, *ds.logs))
+        current_chars = sum(
+            len(x.model_dump_json()) for x in (*ds.items, *ds.balances, *ds.orders, *ds.logs)
+        )
         sample_log = _make_filler_log(1, rng, is_tail_needle=False)
         per_log_chars = max(200, len(sample_log.model_dump_json()))
-        needed_logs = max(extra_logs, (desired_chars - current_chars) // per_log_chars)
+        # Honor the requested size target; extra_logs is only a fallback for
+        # callers that do not ask for a token budget.
+        needed_logs = max(0, (desired_chars - current_chars) // per_log_chars)
 
         new_logs = list(ds.logs)
         for i in range(1, needed_logs + 1):
@@ -318,12 +349,27 @@ def generate_synthetic_dataset(
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Generate synthetic supply chain operations dataset.")
+    parser = argparse.ArgumentParser(
+        description="Generate synthetic supply chain operations dataset."
+    )
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--extra-logs", type=int, default=400)
     parser.add_argument("--scenario-count", type=int, default=4)
-    parser.add_argument("--target-input-tokens", "--target-tokens", dest="target_input_tokens", type=int, default=None)
-    parser.add_argument("--out", "--output-path", dest="output_path", type=str, default="data/synthetic_dataset.json")
+    parser.add_argument(
+        "--target-input-tokens",
+        "--target-tokens",
+        dest="target_input_tokens",
+        type=int,
+        default=None,
+    )
+    parser.add_argument(
+        "--out",
+        "--output-path",
+        dest="output_path",
+        type=str,
+        default="data/synthetic_dataset.json",
+    )
+    parser.add_argument("--as-of-date", dest="as_of_date", type=str, default=None)
     args = parser.parse_args()
 
     ds = generate_synthetic_dataset(
@@ -332,6 +378,7 @@ def main() -> None:
         scenario_count=args.scenario_count,
         target_input_tokens=args.target_input_tokens,
         output_path=args.output_path,
+        as_of_date=args.as_of_date,
     )
     est_tokens = _estimate_dataset_tokens(ds)
     size_mb = Path(args.output_path).stat().st_size / (1024 * 1024) if args.output_path else 0.0

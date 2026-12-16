@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 import time
-from fastapi.testclient import TestClient
-import pytest
 
-app_module = pytest.importorskip("src.app")
-storage_module = pytest.importorskip("src.storage")
-job_manager = pytest.importorskip("src.job_manager")
-investigations_route = pytest.importorskip("src.routes.investigations")
+from fastapi.testclient import TestClient
+
+import src.app as app_module
+import src.job_manager as job_manager
+import src.routes.investigations as investigations_route
+import src.storage as storage_module
 
 
 def test_detached_job_lifecycle_and_sorting(monkeypatch, tmp_path, sample_dataset):
@@ -77,6 +77,73 @@ def test_hitl_gate_rules():
     assert req_insuff is True
 
     opt_clear, _ = investigations_route._evaluate_hitl_gate(
-        {"report": {"status": "verified", "remaining_gaps": []}}
+        {
+            "report": {
+                "status": "verified",
+                "remaining_gaps": [],
+                "verified_cited_ids": ["BAL-001"],
+                "confidence": 0.9,
+            },
+            "steps_used": 1,
+        }
     )
     assert opt_clear is False
+
+
+def test_hitl_gate_fails_closed_on_malformed_fields():
+    string_gaps, _ = investigations_route._evaluate_hitl_gate(
+        {
+            "report": {
+                "status": "verified",
+                "remaining_gaps": "Missing signed COA",
+                "verified_cited_ids": ["BAL-001"],
+                "confidence": 0.95,
+            },
+            "steps_used": 1,
+        }
+    )
+    assert string_gaps is True
+
+    for steps in (None, "not-a-number"):
+        missing_steps, _ = investigations_route._evaluate_hitl_gate(
+            {
+                "report": {
+                    "status": "verified",
+                    "remaining_gaps": [],
+                    "verified_cited_ids": ["BAL-001"],
+                    "confidence": 0.95,
+                },
+                "steps_used": steps,
+            }
+        )
+        assert missing_steps is True
+
+
+def test_cancel_job_route(monkeypatch, tmp_path):
+    jobs_file = tmp_path / "jobs_store.json"
+    monkeypatch.setattr(storage_module, "JOBS_STORE_PATH", jobs_file)
+    storage_module.upsert_job(
+        {"job_id": "JOB-RUNNING", "status": "running", "phase": "building_packet"}
+    )
+    storage_module.upsert_job({"job_id": "JOB-DONE", "status": "completed"})
+
+    client = TestClient(app_module.app)
+    running = client.post("/api/jobs/JOB-RUNNING/cancel")
+    assert running.status_code == 200
+    assert running.json()["cancel_requested"] is True
+
+    done = client.post("/api/jobs/JOB-DONE/cancel").json()
+    assert "cancel_requested" not in done
+    assert client.post("/api/jobs/JOB-MISSING/cancel").status_code == 404
+
+
+def test_generation_request_caps_are_enforced(monkeypatch):
+    monkeypatch.setenv("CONSOLE_MAX_TARGET_INPUT_TOKENS", "1000")
+    monkeypatch.setenv("CONSOLE_MAX_EXTRA_LOGS", "10")
+    monkeypatch.setenv("CONSOLE_MAX_SCENARIO_COUNT", "3")
+    client = TestClient(app_module.app)
+
+    assert client.post("/api/runs/generate", json={"target_input_tokens": 1001}).status_code == 422
+    assert client.post("/api/runs/generate", json={"extra_logs": 11}).status_code == 422
+    assert client.post("/api/runs/generate", json={"scenario_count": 4}).status_code == 422
+    assert client.post("/api/runs/generate", json={"target_input_tokens": -1}).status_code == 422

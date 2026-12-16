@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import time
 import uuid
 from typing import Any
@@ -9,19 +10,32 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 
 from src import agent_tools
-from src.agent_runner import PROMPT_VERSION as AGENT_PROMPT_VERSION, run_agent_investigation
-from src.env_loader import is_offline, load_env_file, resolve_confidence_threshold, resolve_model
+from src.agent_runner import PROMPT_VERSION as AGENT_PROMPT_VERSION
+from src.agent_runner import run_agent_investigation
+from src.env_loader import is_offline, load_env_file, resolve_model
+from src.hitl import evaluate_hitl_gate
 from src.storage import (
     append_action_record,
     append_run_record,
     dataset_sha256,
     estimate_packet_tokens,
     get_current_dataset,
+    get_feedback_records,
     get_run_record,
+    list_run_summaries,
+    load_dataset_snapshot,
+    snapshot_dataset,
     to_serializable,
 )
 
 router = APIRouter(tags=["investigations"])
+
+
+def _investigation_deadline_seconds() -> float:
+    try:
+        return max(1.0, float(os.environ.get("CONSOLE_INVESTIGATION_DEADLINE_SECONDS", "600")))
+    except (TypeError, ValueError):
+        return 600.0
 
 
 class InvestigateRequest(BaseModel):
@@ -32,41 +46,9 @@ class InvestigateRequest(BaseModel):
     max_steps: int = 5
 
 
-def _evaluate_hitl_gate(inv_serial: Any) -> tuple[bool, str]:
-    report_obj = (inv_serial.get("report") or {}) if isinstance(inv_serial, dict) else {}
-    report_status = str(report_obj.get("status") or "insufficient_data")
-    gaps = report_obj.get("remaining_gaps") or report_obj.get("remaining_data_gaps") or []
-    has_gaps = isinstance(gaps, list) and len(gaps) > 0
-
-    if report_status == "insufficient_data" or has_gaps:
-        return (
-            True,
-            "HITL Required: Missing or unverified records/certificates detected — human verification needed before action.",
-        )
-    if report_status == "conflict_confirmed":
-        return (
-            True,
-            "HITL Required: Confirmed cross-record or chronological conflict — human sign-off recommended on remediation plan.",
-        )
-
-    # A missing confidence is treated as fully confident so legacy reports keep
-    # auto-clearing; only an explicitly low confidence triggers the gate.
-    raw_confidence = report_obj.get("confidence", 1.0)
-    try:
-        confidence = max(0.0, min(1.0, float(raw_confidence)))
-    except (TypeError, ValueError):
-        confidence = 1.0
-    threshold = resolve_confidence_threshold()
-    if confidence < threshold:
-        return (
-            True,
-            f"HITL Required: Model confidence {confidence:.2f} is below the {threshold:.2f} threshold — human review of evidence recommended.",
-        )
-
-    return (
-        False,
-        "HITL Optional (Auto-Clear Eligible): Evidence verified with no remaining gaps — fast-track possible or log optional note.",
-    )
+# Backwards-compatible alias: the gate now lives in src.hitl so the eval harness
+# and the API share exactly the same decision logic.
+_evaluate_hitl_gate = evaluate_hitl_gate
 
 
 @router.get("/api/dataset")
@@ -89,6 +71,10 @@ def api_get_dataset():
 def api_investigate_finding(req: InvestigateRequest):
     load_env_file()
     ds = get_current_dataset()
+    try:
+        snapshot_dataset(ds)
+    except OSError:
+        pass  # auditing must not break the investigation itself
     scenarios = getattr(ds, "injected_scenarios", None) or []
 
     target_scen = None
@@ -102,19 +88,29 @@ def api_investigate_finding(req: InvestigateRequest):
         finding_data = {
             "finding_id": f"FIND-{target_scen['id']}",
             "category": target_scen.get("expected_category", "bom_cascade"),
-            "summary": f"Investigate scenario {target_scen['id']} across orders, BOM/stock balances, and logs.",
-            "cited_ids": target_scen.get("expected_ids", []),
+            "summary": (
+                f"Investigate the operational anomaly described by scenario {target_scen['id']} "
+                "across orders, BOM/stock balances, and logs."
+            ),
+            # Ground-truth IDs stay out of the agent prompt; they are only used
+            # by the eval harness for scoring after the fact.
+            "cited_ids": [],
         }
 
     target_query = (
         (req.target_query or "").strip()
         or (finding_data or {}).get("summary")
-        or (f"Investigate scenario {req.scenario_id}" if req.scenario_id else "Investigate operations dataset")
+        or (
+            f"Investigate scenario {req.scenario_id}"
+            if req.scenario_id
+            else "Investigate operations dataset"
+        )
     )
-    context_hint = (
-        (req.context_hint or "").strip()
-        or json.dumps(finding_data or target_scen or {}, default=str)
-    )
+    context_hint = (req.context_hint or "").strip()
+    if not context_hint and finding_data:
+        context_hint = json.dumps(finding_data, default=str)
+    elif not context_hint and req.scenario_id:
+        context_hint = f"Scenario reference: {req.scenario_id}"
 
     bounded_steps = max(1, min(int(req.max_steps), 10))
     start_time = time.time()
@@ -124,6 +120,7 @@ def api_investigate_finding(req: InvestigateRequest):
         target_query=target_query,
         context_hint=context_hint,
         max_steps=bounded_steps,
+        deadline_seconds=_investigation_deadline_seconds(),
     )
     latency_ms = round((time.time() - start_time) * 1000, 2)
     inv_serial = to_serializable(result)
@@ -192,9 +189,17 @@ def _collect_conflicts(matches: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 @router.get("/api/records/{record_id}")
-def api_get_record_evidence(record_id: str):
+def api_get_record_evidence(record_id: str, dataset_sha: str | None = None):
     """Evidence viewer: every record matching an ID plus related logs and conflicts."""
-    ds = get_current_dataset()
+    if dataset_sha:
+        ds = load_dataset_snapshot(dataset_sha)
+        if ds is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Dataset snapshot '{dataset_sha}' not found or unreadable.",
+            )
+    else:
+        ds = get_current_dataset()
     lookup = agent_tools.get_record_by_id(ds, record_id)
     matches: list[dict[str, Any]] = []
     if lookup.get("matches"):
@@ -209,9 +214,7 @@ def api_get_record_evidence(record_id: str):
             if (match.get("record") or {}).get("sku")
         }
     )
-    related_skus = {
-        sku: agent_tools.trace_bom_and_stock(ds, sku) for sku in skus
-    }
+    related_skus = {sku: agent_tools.trace_bom_and_stock(ds, sku) for sku in skus}
     logs = [
         log
         for log in ds.logs
@@ -279,6 +282,10 @@ def api_followup_run(run_id: str, req: FollowupRequest):
 
     load_env_file()
     ds = get_current_dataset()
+    try:
+        snapshot_dataset(ds)
+    except OSError:
+        pass
     prior_investigation = parent.get("investigation") or {}
     prior_report = prior_investigation.get("report") or {}
     context_hint = json.dumps(
@@ -298,6 +305,7 @@ def api_followup_run(run_id: str, req: FollowupRequest):
         target_query=f"Follow-up on run {run_id}: {question}",
         context_hint=context_hint,
         max_steps=bounded_steps,
+        deadline_seconds=_investigation_deadline_seconds(),
     )
     latency_ms = round((time.time() - start_time) * 1000, 2)
     inv_serial = to_serializable(result)
@@ -321,3 +329,19 @@ def api_followup_run(run_id: str, req: FollowupRequest):
     }
     append_run_record(run_record)
     return run_record
+
+
+@router.get("/api/runs")
+def api_list_runs(limit: int = 20, offset: int = 0):
+    bounded_limit = max(1, min(int(limit), 100))
+    bounded_offset = max(0, int(offset))
+    runs, total = list_run_summaries(limit=bounded_limit, offset=bounded_offset)
+    return {"runs": runs, "total": total, "limit": bounded_limit, "offset": bounded_offset}
+
+
+@router.get("/api/runs/{run_id}")
+def api_get_run(run_id: str):
+    run = get_run_record(run_id)
+    if not run:
+        raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
+    return {**run, "feedback": get_feedback_records(run_id=run_id, limit=200)}

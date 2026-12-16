@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import os
 from types import SimpleNamespace
-import pytest
 
-savant_runner = pytest.importorskip("src.savant_runner")
-env_loader = pytest.importorskip("src.env_loader")
+import src.env_loader as env_loader
+import src.savant_runner as savant_runner
 
 
 def test_dotenv_loading_without_export(monkeypatch, tmp_path):
     env_file = tmp_path / ".env"
-    env_file.write_text('SUBQ_API_KEY="env-test-key"\nSUBQ_MODEL=subq-savant-1.4\n', encoding="utf-8")
+    env_file.write_text(
+        'SUBQ_API_KEY="env-test-key"\nSUBQ_MODEL=subq-savant-1.4\n', encoding="utf-8"
+    )
     monkeypatch.delenv("SUBQ_API_KEY", raising=False)
     monkeypatch.chdir(tmp_path)
 

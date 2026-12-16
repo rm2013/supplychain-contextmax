@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from src.agent_tools import get_record_by_id, run_deterministic_check, trace_bom_and_stock
+from src.packet_builder import compute_deterministic_flags
 from src.schemas import (
     BomComponent,
     InventoryBalance,
@@ -123,3 +124,128 @@ def test_get_record_by_id_matches_item_id_and_balance_id():
     balance_hit = get_record_by_id(ds, "BAL-001")
     assert balance_hit["found"] is True
     assert balance_hit["record_type"] == "balance"
+
+
+def _base_dataset(**overrides) -> OperationsDataset:
+    fields = dict(
+        scenario_id="SCN-CHECKS",
+        as_of_date="2026-12-12",
+        items=[],
+        balances=[],
+        orders=[],
+        logs=[],
+    )
+    fields.update(overrides)
+    return OperationsDataset(**fields)
+
+
+def test_deterministic_check_ignores_closed_orders():
+    ds = _base_dataset(
+        balances=[
+            InventoryBalance(
+                balance_id="BAL-1",
+                sku="RAW-1",
+                location_id="LOC-A",
+                lot_id="LOT-1",
+                on_hand_qty=10,
+                reserved_qty=0,
+                inbound_qty=0,
+            )
+        ],
+        orders=[
+            OrderRecord(
+                order_id="ORD-CANCELLED",
+                order_type="purchase_order",
+                sku="RAW-1",
+                counterparty_or_facility="SUP-1",
+                status="cancelled",
+                quantity=999,
+                due_or_eta_date="2026-12-20",
+                notes="",
+            )
+        ],
+    )
+    codes = {flag["code"] for flag in run_deterministic_check(ds, sku="RAW-1")["flags"]}
+    assert "STOCK_DEFICIT" not in codes
+
+
+def test_deterministic_check_flags_expired_lot():
+    ds = _base_dataset(
+        balances=[
+            InventoryBalance(
+                balance_id="BAL-EXP",
+                sku="RAW-1",
+                location_id="LOC-A",
+                lot_id="LOT-OLD",
+                on_hand_qty=4,
+                reserved_qty=0,
+                inbound_qty=0,
+                expiry_or_review_date="2026-01-01",
+            )
+        ]
+    )
+    flags = run_deterministic_check(ds)["flags"]
+    expiry = [flag for flag in flags if flag["code"] == "EXPIRY_RISK"]
+    assert expiry and expiry[0]["balance_id"] == "BAL-EXP"
+    assert any(
+        flag["type"] == "expired_or_review_overdue" for flag in compute_deterministic_flags(ds)
+    )
+
+
+def test_trace_bom_traverses_multiple_levels():
+    ds = _base_dataset(
+        items=[
+            ItemRecord(
+                item_id="ITM-A",
+                sku="A",
+                item_type="finished_good",
+                uom="ea",
+                spec_summary="",
+                compliance_notes="",
+                bom_components=[BomComponent(child_sku="B", qty_per_parent=1, uom="ea")],
+            ),
+            ItemRecord(
+                item_id="ITM-B",
+                sku="B",
+                item_type="subassembly",
+                uom="ea",
+                spec_summary="",
+                compliance_notes="",
+                bom_components=[BomComponent(child_sku="C", qty_per_parent=1, uom="ea")],
+            ),
+            ItemRecord(
+                item_id="ITM-C",
+                sku="C",
+                item_type="raw_material",
+                uom="ea",
+                spec_summary="",
+                compliance_notes="",
+            ),
+        ]
+    )
+    down = trace_bom_and_stock(ds, "A")
+    assert down["bom_depth_by_sku"]["B"] == 1
+    assert down["bom_depth_by_sku"]["C"] == 2
+    assert {child.get("child_sku") for child in down["bom_children"]} == {"B", "C"}
+
+    up = trace_bom_and_stock(ds, "C")
+    assert set(up["parent_assemblies"]) == {"A", "B"}
+
+
+def test_trace_bom_order_match_is_exact():
+    ds = _base_dataset(
+        orders=[
+            OrderRecord(
+                order_id="ORD-10",
+                order_type="purchase_order",
+                sku="RAW-10",
+                counterparty_or_facility="SUP-1",
+                status="open",
+                quantity=1,
+                due_or_eta_date="2026-12-20",
+                notes="",
+            )
+        ]
+    )
+    assert trace_bom_and_stock(ds, "RAW-1")["orders"] == []
+    assert trace_bom_and_stock(ds, "RAW-10")["orders"][0]["order_id"] == "ORD-10"

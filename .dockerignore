@@ -18,8 +18,15 @@ data/jobs_store.json
 data/runs_store.json
 data/synthetic_dataset.json
 data/synthetic_ops.json
+data/
 *.lock
 *.tmp
 .vscode
 .idea
 .DS_Store
+.coverage
+.coverage.*
+coverage.xml
+htmlcov
+.mypy_cache
+.ruff_cache

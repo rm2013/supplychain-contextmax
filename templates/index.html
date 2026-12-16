@@ -3,6 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'">
     <title>SubQ Savant Operations Co-Pilot &amp; HITL Console</title>
     <link href="/static/vendor/bootstrap.min.css" rel="stylesheet">
     <link href="/static/styles.css" rel="stylesheet">
@@ -28,21 +29,21 @@
                     <div class="card-body">
                         <div class="row g-2 mb-2">
                             <div class="col-6">
-                                <label class="form-label small text-secondary mb-1">Seed</label>
+                                <label class="form-label small text-secondary mb-1" for="job-seed">Seed</label>
                                 <input type="number" id="job-seed" class="form-control form-control-sm bg-dark text-light border-secondary" value="42">
                             </div>
                             <div class="col-6">
-                                <label class="form-label small text-secondary mb-1">Target Input Tokens (opt.)</label>
+                                <label class="form-label small text-secondary mb-1" for="job-target-tokens">Target Input Tokens (opt.)</label>
                                 <input type="number" id="job-target-tokens" class="form-control form-control-sm bg-dark text-light border-secondary" placeholder="e.g. 3500000">
                             </div>
                         </div>
                         <div class="row g-2 mb-2">
                             <div class="col-6">
-                                <label class="form-label small text-secondary mb-1">Extra Logs</label>
+                                <label class="form-label small text-secondary mb-1" for="job-extra-logs">Extra Logs</label>
                                 <input type="number" id="job-extra-logs" class="form-control form-control-sm bg-dark text-light border-secondary" value="400">
                             </div>
                             <div class="col-6">
-                                <label class="form-label small text-secondary mb-1">Scenarios</label>
+                                <label class="form-label small text-secondary mb-1" for="job-scenarios">Scenarios</label>
                                 <input type="number" id="job-scenarios" class="form-control form-control-sm bg-dark text-light border-secondary" value="4">
                             </div>
                         </div>
@@ -50,11 +51,12 @@
                             <input class="form-check-input" type="checkbox" id="job-regen" checked>
                             <label class="form-check-label small text-secondary" for="job-regen">Regenerate dataset before single-pass run</label>
                         </div>
-                        <div class="d-flex gap-2 mb-3">
-                            <button onclick="startSinglePassJob()" class="btn btn-sm btn-warning text-dark fw-bold flex-fill">Start Detached Single-Pass</button>
-                            <button onclick="pollJobs()" class="btn btn-sm btn-outline-info">Sync Status</button>
+                        <div class="d-flex flex-wrap gap-2 mb-3">
+                            <button type="button" class="btn btn-sm btn-warning text-dark fw-bold flex-fill" data-action="start-job">Start Detached Single-Pass</button>
+                            <button type="button" class="btn btn-sm btn-outline-info" data-action="sync-jobs">Sync Status</button>
+                            <button type="button" class="btn btn-sm btn-outline-danger" id="cancel-job-btn" data-action="cancel-job" disabled>Cancel Job</button>
                         </div>
-                        <div id="job-status-box" class="p-2 rounded bg-dark border border-secondary small text-secondary">
+                        <div id="job-status-box" class="p-2 rounded bg-dark border border-secondary small text-secondary" aria-live="polite">
                             No background job tracked yet. You can close or reload the page anytime while a long single-pass run finishes on disk.
                         </div>
                     </div>
@@ -62,7 +64,7 @@
 
                 <div class="card">
                     <div class="card-header">Dataset Telemetry</div>
-                    <div class="card-body" id="dataset-stats">
+                    <div class="card-body" id="dataset-stats" aria-live="polite">
                         <small class="text-secondary">Loading dataset metadata...</small>
                     </div>
                 </div>
@@ -74,13 +76,23 @@
                     </div>
                 </div>
 
-                <div class="card d-none" >
-                    <div class="card-header d-flex justify-content-between align-items-center">
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center gap-2">
                         <span>Planted Scenarios (Direct Test Triggers)</span>
-                        <button onclick="refreshDatasetQuick()" class="btn btn-sm btn-outline-light">Quick Refresh</button>
+                        <button type="button" class="btn btn-sm btn-outline-light" data-action="refresh-dataset">Quick Refresh</button>
                     </div>
                     <div class="card-body" id="scenarios-container">
                         <div class="spinner-border text-primary" role="status"><span class="visually-hidden">Loading...</span></div>
+                    </div>
+                </div>
+
+                <div class="card">
+                    <div class="card-header d-flex justify-content-between align-items-center gap-2">
+                        <span>Run History &bull; Recent Investigations</span>
+                        <button type="button" class="btn btn-sm btn-outline-info" data-action="refresh-runs">Refresh</button>
+                    </div>
+                    <div class="card-body" id="run-history" aria-live="polite">
+                        <small class="text-secondary">Loading runs...</small>
                     </div>
                 </div>
             </div>
@@ -115,7 +127,7 @@
                         <span id="run-status-badge" class="badge bg-secondary">Idle</span>
                     </div>
                     <div class="card-body">
-                        <div id="investigation-output">
+                        <div id="investigation-output" aria-live="polite">
                             <p class="text-secondary text-center py-5">Run a single-pass discovery job, expand a discovered finding to verify, or trigger a scenario to start bounded LangGraph verification.</p>
                         </div>
                     </div>
@@ -128,17 +140,23 @@
                     </div>
                     <div class="card-body">
                         <div id="hitl-banner" class="alert alert-warning py-2 px-3 small mb-3"></div>
+
                         <div class="mb-3">
-                            <label class="form-label text-light small">Operator / Override Notes:</label>
+                            <div class="small text-secondary mb-1">Operator Feedback for This Run</div>
+                            <div id="run-feedback-list" class="small text-secondary" aria-live="polite">No run loaded.</div>
+                        </div>
+
+                        <div class="mb-3">
+                            <label class="form-label text-light small" for="hitl-notes">Operator / Override Notes:</label>
                             <input type="text" id="hitl-notes" class="form-control bg-dark text-light border-secondary" placeholder="Optional notes for operator sign-off or FDE audit log...">
                         </div>
                         <div class="d-flex flex-wrap gap-2">
-                            <button onclick="submitFeedback('true_positive')" class="btn btn-success btn-hitl flex-fill">Approve (True Positive)</button>
-                            <button onclick="submitFeedback('insufficient_data')" class="btn btn-warning btn-hitl flex-fill">Flag Missing Data</button>
-                            <button onclick="submitFeedback('false_positive')" class="btn btn-danger btn-hitl flex-fill">Reject (False Positive)</button>
-                            <button onclick="submitFeedback('executed')" class="btn btn-primary btn-hitl flex-fill">Mark Executed</button>
+                            <button type="button" class="btn btn-success btn-hitl flex-fill" data-action="submit-feedback" data-verdict="true_positive">Approve (True Positive)</button>
+                            <button type="button" class="btn btn-warning btn-hitl flex-fill" data-action="submit-feedback" data-verdict="insufficient_data">Flag Missing Data</button>
+                            <button type="button" class="btn btn-danger btn-hitl flex-fill" data-action="submit-feedback" data-verdict="false_positive">Reject (False Positive)</button>
+                            <button type="button" class="btn btn-primary btn-hitl flex-fill" data-action="submit-feedback" data-verdict="executed">Mark Executed</button>
                         </div>
-                        <div id="feedback-confirmation" class="small text-info mt-2"></div>
+                        <div id="feedback-confirmation" class="small text-info mt-2" aria-live="polite"></div>
                     </div>
                 </div>
 
@@ -147,17 +165,21 @@
                         <span>Drafted Actions &bull; Operator Approval</span>
                         <span class="badge bg-dark border border-warning text-warning">Dry run only</span>
                     </div>
-                    <div class="card-body" id="approval-container"></div>
+                    <div class="card-body">
+                        <div id="approval-error" class="small text-danger mb-2" role="alert"></div>
+                        <div id="approval-container"></div>
+                    </div>
                 </div>
 
                 <div class="card d-none" id="followup-card">
                     <div class="card-header">Follow-up Investigation</div>
                     <div class="card-body">
                         <div class="input-group mb-2">
+                            <label class="visually-hidden" for="followup-question">Follow-up question</label>
                             <input type="text" id="followup-question" class="form-control bg-dark text-light border-secondary" placeholder="Ask a follow-up, e.g. which supplier caused the shortage?">
-                            <button class="btn btn-outline-info" type="button" onclick="submitFollowup()">Ask</button>
+                            <button class="btn btn-outline-info" type="button" data-action="ask-followup">Ask</button>
                         </div>
-                        <div id="followup-output" class="small text-secondary"></div>
+                        <div id="followup-output" class="small text-secondary" aria-live="polite"></div>
                     </div>
                 </div>
 
@@ -168,10 +190,11 @@
                     </div>
                     <div class="card-body">
                         <div class="input-group mb-2">
+                            <label class="visually-hidden" for="evidence-record-id">Record, SKU, order, or log ID</label>
                             <input type="text" id="evidence-record-id" class="form-control bg-dark text-light border-secondary" placeholder="Record / SKU / Order ID (e.g. ORD-...)">
-                            <button class="btn btn-outline-info" type="button" onclick="openEvidence(document.getElementById('evidence-record-id').value)">Inspect</button>
+                            <button class="btn btn-outline-info" type="button" data-action="inspect-evidence">Inspect</button>
                         </div>
-                        <div id="evidence-output" class="small text-secondary">Click any grounded ID in a verification report to inspect it here.</div>
+                        <div id="evidence-output" class="small text-secondary" aria-live="polite">Click any grounded ID in a verification report to inspect it here.</div>
                     </div>
                 </div>
             </div>
